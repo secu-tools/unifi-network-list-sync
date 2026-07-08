@@ -1,0 +1,73 @@
+# Copyright (c) 2026 Jack L. (Cpt-JackL) (https://jack-l.com)
+# SPDX-License-Identifier: MIT
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bash curl jq gawk coreutils findutils shellcheck zsh
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          # macOS ships bash 3.2 (GPLv2-only, over a decade old); this
+          # project needs bash 4.3+. Install a modern one via Homebrew and
+          # put it ahead of /bin on PATH for the rest of this job, so later
+          # steps that explicitly invoke `bash script.sh` pick it up.
+          brew install bash curl jq gawk coreutils findutils shellcheck
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+
+      - name: Show shell versions in use
+        run: |
+          bash --version | head -1
+          if command -v zsh >/dev/null 2>&1; then zsh --version; fi
+
+      - name: Shell syntax check (bash)
+        run: |
+          find . -name '*.sh' -not -path './.git/*' -print0 \
+            | xargs -0 -n1 bash -n
+
+      - name: Shell syntax check (zsh)
+        run: |
+          find . -name '*.sh' -not -path './.git/*' -print0 \
+            | xargs -0 -n1 zsh -n
+
+      - name: Shellcheck
+        run: |
+          find . -name '*.sh' -not -path './.git/*' -print0 \
+            | xargs -0 shellcheck -x -S warning
+
+      - name: Validate example/committed config files
+        run: bash validate_config.sh
+
+      - name: Run test suite (bash)
+        run: bash tests/run_all.sh
+
+      # zsh is macOS's default shell, and a common one on Linux too; the
+      # same suite must pass under it on both.
+      # (lib/shell_compat.sh is what makes the bash-first code portable.)
+      - name: Run test suite (zsh)
+        run: TEST_SHELL=zsh bash tests/run_all.sh
+
+      - name: Run entry scripts under zsh
+        run: zsh validate_config.sh

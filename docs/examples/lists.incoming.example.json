@@ -1,0 +1,179 @@
+{
+  "lists": [
+    {
+      "category": "firehol_level1",
+      "display_name": "Firehol Level 1",
+      "name_template": "Firehol Level 1-%d",
+      "group_type": "address-group",
+      "min_groups": 2,
+      "url": "https://iplists.firehol.org/files/firehol_level1.netset"
+    },
+    {
+      "category": "firehol_level2",
+      "display_name": "Firehol Level 2",
+      "name_template": "Firehol Level 2-%d",
+      "group_type": "address-group",
+      "min_groups": 6,
+      "url": "https://iplists.firehol.org/files/firehol_level2.netset"
+    },
+    {
+      "category": "firehol_level3",
+      "display_name": "Firehol Level 3",
+      "name_template": "Firehol Level 3-%d",
+      "group_type": "address-group",
+      "min_groups": 4,
+      "url": "https://iplists.firehol.org/files/firehol_level3.netset"
+    },
+    {
+      "category": "firehol_webserver",
+      "display_name": "Firehol Webserver",
+      "name_template": "Firehol Webserver",
+      "group_type": "address-group",
+      "min_groups": 1,
+      "url": "https://iplists.firehol.org/files/firehol_webserver.netset"
+    },
+    {
+      "category": "greensnow",
+      "display_name": "GreenSnow",
+      "name_template": "GreenSnow %d",
+      "group_type": "address-group",
+      "min_groups": 3,
+      "url": "https://blocklist.greensnow.co/greensnow.txt"
+    },
+    {
+      "category": "binarydefense_artillery",
+      "display_name": "Binary Defense Artillery",
+      "name_template": "Binary Defense Artillery %d",
+      "group_type": "address-group",
+      "min_groups": 2,
+      "url": "https://www.binarydefense.com/banlist.txt"
+    },
+    {
+      "category": "blocklist_de_all",
+      "display_name": "Blocklist.de All Attack Types",
+      "name_template": "Blocklist.de All-%d",
+      "group_type": "address-group",
+      "min_groups": 5,
+      "url": "https://lists.blocklist.de/lists/all.txt"
+    },
+    {
+      "category": "cins_army",
+      "display_name": "CINS Army List",
+      "name_template": "CINS Army-%d",
+      "group_type": "address-group",
+      "min_groups": 3,
+      "url": "https://cinsscore.com/list/ci-badguys.txt"
+    },
+    {
+      "category": "dshield_top_attackers",
+      "display_name": "DShield Top Attacking Subnets",
+      "name_template": "DShield Top Attackers",
+      "group_type": "address-group",
+      "min_groups": 1,
+      "url": "https://feeds.dshield.org/block.txt",
+      "preprocess": "cut -f1,3 | tr '\t' '/'"
+    },
+    {
+      "category": "ipsum_level5",
+      "display_name": "IPsum Level 5",
+      "name_template": "IPsum Level 5-%d",
+      "group_type": "address-group",
+      "min_groups": 2,
+      "url": "https://raw.githubusercontent.com/stamparm/ipsum/master/levels/5.txt"
+    },
+    {
+      "category": "tor_exit_nodes",
+      "display_name": "Tor Exit Nodes",
+      "name_template": "Tor Exit Nodes",
+      "group_type": "address-group",
+      "min_groups": 1,
+      "url": "https://check.torproject.org/torbulkexitlist"
+    },
+    {
+      "category": "emerging_threats_compromised",
+      "display_name": "Emerging Threats Compromised",
+      "name_template": "Emerging Threats Compromised",
+      "group_type": "address-group",
+      "min_groups": 1,
+      "url": "https://rules.emergingthreats.net/blockrules/compromised-ips.txt"
+    },
+    {
+      "category": "spamhaus_drop",
+      "display_name": "Spamhaus DROP",
+      "name_template": "Spamhaus DROP",
+      "group_type": "address-group",
+      "min_groups": 1,
+      "url": "https://www.spamhaus.org/drop/drop.txt",
+      "preprocess": "cut -d' ' -f1"
+    },
+    {
+      "category": "spamhaus_dropv6",
+      "display_name": "Spamhaus DROPv6",
+      "name_template": "Spamhaus DROPv6",
+      "group_type": "ipv6-address-group",
+      "min_groups": 1,
+      "url": "https://www.spamhaus.org/drop/dropv6.txt",
+      "preprocess": "cut -d' ' -f1"
+    },
+    {
+      "category": "team_cymru_bogons_ipv4",
+      "display_name": "Team Cymru Fullbogons IPv4",
+      "name_template": "Team Cymru Bogons IPv4",
+      "group_type": "address-group",
+      "min_groups": 1,
+      "url": "https://www.team-cymru.org/Services/Bogons/fullbogons-ipv4.txt"
+    },
+    {
+      "category": "cloudflare_ipv4",
+      "display_name": "Cloudflare IPv4",
+      "name_template": "Cloudflare IPv4",
+      "group_type": "address-group",
+      "min_groups": 1,
+      "url": "https://www.cloudflare.com/ips-v4"
+    },
+    {
+      "category": "cloudflare_ipv6",
+      "display_name": "Cloudflare IPv6",
+      "name_template": "Cloudflare IPv6",
+      "group_type": "ipv6-address-group",
+      "min_groups": 1,
+      "url": "https://www.cloudflare.com/ips-v6"
+    },
+    {
+      "category": "aws_ipv4",
+      "display_name": "AWS IPv4 Ranges",
+      "name_template": "AWS IPv4",
+      "group_type": "address-group",
+      "min_groups": 1,
+      "url": "https://ip-ranges.amazonaws.com/ip-ranges.json",
+      "json_path": "prefixes.ip_prefix"
+    },
+    {
+      "category": "aws_ipv6",
+      "display_name": "AWS IPv6 Ranges",
+      "name_template": "AWS IPv6",
+      "group_type": "ipv6-address-group",
+      "min_groups": 1,
+      "url": "https://ip-ranges.amazonaws.com/ip-ranges.json",
+      "json_path": "ipv6_prefixes.ipv6_prefix"
+    },
+    {
+      "category": "gcp_ipv4",
+      "display_name": "GCP IPv4 Ranges",
+      "name_template": "GCP IPv4",
+      "group_type": "address-group",
+      "min_groups": 1,
+      "url": "https://www.gstatic.com/ipranges/cloud.json",
+      "json_path": "prefixes.ipv4Prefix"
+    },
+    {
+      "category": "gcp_ipv6",
+      "display_name": "GCP IPv6 Ranges",
+      "name_template": "GCP IPv6",
+      "group_type": "ipv6-address-group",
+      "min_groups": 1,
+      "url": "https://www.gstatic.com/ipranges/cloud.json",
+      "json_path": "prefixes.ipv6Prefix"
+    }
+  ]
+}

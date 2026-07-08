@@ -1,0 +1,29 @@
+# Copyright (c) 2026 Jack L. (Cpt-JackL) (https://jack-l.com)
+# SPDX-License-Identifier: MIT
+
+# The whole config/ folder is real, per-installation data (site files hold
+# live UniFi API keys; lists.json/logging.json are local overrides) - never
+# commit any of it. Example/template files are tracked under docs/examples/
+# instead (site.example.json, lists.outgoing.example.json,
+# lists.incoming.example.json, logging.example.json).
+config/*
+!config/.gitkeep
+!config/sites/
+config/sites/*
+!config/sites/.gitkeep
+
+# Runtime logs (keep the folder itself so it exists on a fresh checkout)
+logs/*
+!logs/.gitkeep
+lastrun.log
+
+# Run-lock directory created by sync_lists.sh while a sync is in progress
+.sync_lists.lock/
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

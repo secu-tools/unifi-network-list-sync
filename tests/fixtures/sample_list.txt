@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Jack L. (Cpt-JackL) (https://jack-l.com)
+# SPDX-License-Identifier: MIT
+#
+# Sample blocklist fixture used by tests - mixes comments, blanks,
+# duplicates, IPv4/IPv6, and one deliberately unparsable line.
+198.51.100.1
+203.0.113.0/24
+198.51.100.1
+
+not-an-ip
+2001:db8::dead:beef

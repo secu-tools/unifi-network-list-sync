@@ -1,0 +1,7 @@
+# Copyright (c) 2026 Jack L. (Cpt-JackL) (https://jack-l.com)
+# SPDX-License-Identifier: MIT
+#
+# Sample fixture mimicking DShield's tab-delimited block.txt format
+# (start	end	prefix	attacks	name	country	contact).
+203.0.113.0	203.0.113.255	24	524	Example Net	US	abuse@example.com
+198.51.100.0	198.51.100.255	24	300	Other Net	DE	abuse@example.net

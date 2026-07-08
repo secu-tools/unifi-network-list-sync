@@ -1,0 +1,6 @@
+{
+  "enabled": false,
+  "log_dir": "logs",
+  "log_file_prefix": "update",
+  "keep_runs": 30
+}
