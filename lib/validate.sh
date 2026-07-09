@@ -101,7 +101,6 @@ validate_preprocess_pipeline() {
 # Validates a single config/sites/*.json file.
 validate_site_json() {
   local file="$1"
-  local err
 
   if [[ ! -f "$file" ]]; then
     echo "[ERROR] Site config not found: $file" >&2
