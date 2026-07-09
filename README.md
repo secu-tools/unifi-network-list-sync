@@ -79,8 +79,9 @@ shells on Linux and macOS.
 - openSUSE: `sudo zypper install -y bash curl jq gawk coreutils findutils`
 - macOS (Homebrew): `brew install bash curl jq gawk coreutils findutils`
 
-On a stock UniFi OS console, `bash`, `curl`, and `awk` are already
-present; you may still need to install `jq`.
+On a stock UniFi OS console (confirmed with a Dream Machine), `bash`,
+`curl`, `awk`, and `jq` are all already present - no extra installs
+needed.
 </details>
 
 ## Setup

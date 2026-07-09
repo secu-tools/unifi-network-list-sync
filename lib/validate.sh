@@ -17,6 +17,20 @@
 _VALIDATE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$_VALIDATE_LIB_DIR/shell_compat.sh"
 
+# _validate_is_jq_error <captured-jq-output>
+# True if the given string is jq's own diagnostic output (e.g.
+# "jq: parse error: Invalid literal at line 1, column 7") rather than one of
+# this file's own validation messages. Needed because some jq builds (seen
+# on UniFi OS) print that message to stderr for malformed JSON but still
+# exit 0, so the exit status alone cannot be used to detect it. Safe because
+# none of this file's own messages are ever written to start with "jq: ".
+_validate_is_jq_error() {
+  case "$1" in
+    "jq: "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Commands permitted inside a lists.json "preprocess" pipeline. This is a
 # deliberate allowlist of simple text filters that cannot execute other
 # programs. Notably excluded: awk and sed (both can spawn arbitrary
@@ -94,12 +108,15 @@ validate_site_json() {
     return 1
   fi
 
-  if ! err=$(jq empty "$file" 2>&1); then
-    echo "[ERROR] $file is not valid JSON: $err" >&2
-    return 1
-  fi
-
-  local problems
+  # No separate "jq empty" pre-check for JSON validity: some jq builds (seen
+  # on UniFi OS) don't reliably surface a parse error for a filter like
+  # "empty" or "." that never has to materialize a value from the (corrupt)
+  # input. The field-dereferencing filter below always does have to, so it
+  # reliably prints jq's own "jq: parse error: ..." message to stderr for
+  # malformed JSON - but on that same jq build the *exit status* still comes
+  # back 0, so it cannot be trusted either; _validate_is_jq_error below
+  # detects the message text instead (see its comment for more).
+  local problems rc=0
   problems=$(jq -r '
     [
       (if (.name? // "" | type != "string" or length == 0) then "name must be a non-empty string" else empty end),
@@ -119,7 +136,12 @@ validate_site_json() {
           and ([.groups[]?[]? | (.group_id? // "") | select(test("^[0-9a-fA-F]{24}$") | not)] | length > 0)
        then "groups contains an entry whose group_id is not a 24-character hex UniFi id" else empty end)
     ] | .[]
-  ' "$file" 2>&1)
+  ' "$file" 2>&1) || rc=$?
+
+  if (( rc != 0 )) || _validate_is_jq_error "$problems"; then
+    echo "[ERROR] $file is not valid JSON: $problems" >&2
+    return 1
+  fi
 
   if [[ -n "$problems" ]]; then
     echo "[ERROR] Invalid site config $file:" >&2
@@ -138,16 +160,13 @@ validate_site_json() {
 # present-and-broken file is.
 validate_logging_json() {
   local file="$1"
-  local err
 
   [[ -f "$file" ]] || return 0
 
-  if ! err=$(jq empty "$file" 2>&1); then
-    echo "[ERROR] $file is not valid JSON: $err" >&2
-    return 1
-  fi
-
-  local problems
+  # See validate_site_json and _validate_is_jq_error above: neither the exit
+  # status nor the presence of jq's own error message alone can be trusted
+  # on every jq build, so both are checked here.
+  local problems rc=0
   problems=$(jq -r '
     [
       (if has("enabled") and (.enabled | type != "boolean") then "enabled must be true or false" else empty end),
@@ -161,7 +180,12 @@ validate_logging_json() {
        elif has("keep_runs") and (.keep_runs > 10000) then "keep_runs must be 10000 or less"
        else empty end)
     ] | .[]
-  ' "$file" 2>&1)
+  ' "$file" 2>&1) || rc=$?
+
+  if (( rc != 0 )) || _validate_is_jq_error "$problems"; then
+    echo "[ERROR] $file is not valid JSON: $problems" >&2
+    return 1
+  fi
 
   if [[ -n "$problems" ]]; then
     echo "[ERROR] Invalid logging config $file:" >&2
@@ -181,22 +205,24 @@ validate_logging_json() {
 # exits with a specific message); this only validates a file that exists.
 validate_lists_json() {
   local file="$1"
-  local err
 
   if [[ ! -f "$file" ]]; then
     echo "[ERROR] Lists config not found: $file" >&2
     return 1
   fi
 
-  if ! err=$(jq empty "$file" 2>&1); then
-    echo "[ERROR] $file is not valid JSON: $err" >&2
-    return 1
-  fi
-
-  local top_problem
+  # See validate_site_json and _validate_is_jq_error above: neither the exit
+  # status nor the presence of jq's own error message alone can be trusted
+  # on every jq build, so both are checked here.
+  local top_problem rc=0
   top_problem=$(jq -r '
     if (.lists? // null | type != "array") then "lists must be an array" else empty end
-  ' "$file" 2>&1)
+  ' "$file" 2>&1) || rc=$?
+
+  if (( rc != 0 )) || _validate_is_jq_error "$top_problem"; then
+    echo "[ERROR] $file is not valid JSON: $top_problem" >&2
+    return 1
+  fi
 
   if [[ -n "$top_problem" ]]; then
     echo "[ERROR] Invalid lists config $file:" >&2

@@ -27,9 +27,16 @@ source "$_LIST_STATE_LIB_DIR/shell_compat.sh"
 # Prints the state JSON object, or "{}" if there is none yet or it is
 # unreadable/corrupt (treated the same as "empty state", never fatal).
 _list_state_read() {
-  local file="$1"
+  local file="$1" out=""
   if [[ -f "$file" ]]; then
-    jq -c '.' "$file" 2>/dev/null || echo '{}'
+    out=$(jq -c '.' "$file" 2>/dev/null)
+  fi
+  # Some jq builds (seen on UniFi OS) exit 0 with empty stdout instead of
+  # failing on malformed JSON, since a bare "." never has to materialize an
+  # output for the corrupt value if nothing downstream demands one - so an
+  # empty result is treated as corrupt/missing too, not just a non-zero exit.
+  if [[ -n "$out" ]]; then
+    printf '%s' "$out"
   else
     echo '{}'
   fi
