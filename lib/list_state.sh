@@ -29,7 +29,10 @@ source "$_LIST_STATE_LIB_DIR/shell_compat.sh"
 _list_state_read() {
   local file="$1" out=""
   if [[ -f "$file" ]]; then
-    out=$(jq -c '.' "$file" 2>/dev/null)
+    # The "|| true" matters under zsh: unlike bash, zsh applies "set -e" to
+    # commands inside a $(...) substitution, so a failing jq here would abort
+    # this function before the fallback below ever runs.
+    out=$(jq -c '.' "$file" 2>/dev/null) || true
   fi
   # Some jq builds (seen on UniFi OS) exit 0 with empty stdout instead of
   # failing on malformed JSON, since a bare "." never has to materialize an
