@@ -84,6 +84,14 @@ On a stock UniFi OS console (confirmed with a Dream Machine), `bash`,
 needed.
 </details>
 
+> [!WARNING]
+> Running these scripts directly on a UniFi OS console requires enabling SSH,
+> which might void your warranty - see
+> [Ubiquiti's SSH guide](https://help.ui.com/hc/en-us/articles/204909374-Connecting-to-UniFi-with-Debug-Tools-SSH)
+> (enable steps included) and [Ubiquiti's warranty terms](https://www.ui.com/support/warranty/).
+> Consider running it instead from a Raspberry Pi, a VM, WSL, or any
+> other spare Linux/macOS machine to avoid warranty issues.
+
 ## Setup
 
 1. Create an API key in the UniFi Network application: open the
