@@ -60,24 +60,23 @@ only the entries you want.
 
 ## Requirements
 
-You need `bash` (4.3+), `curl`, `jq`, and `awk` on any Linux/macOS/WSL
+You need `bash` or `zsh`, `curl`, `jq`, and `awk` on any Linux/macOS/WSL
 host (or UniFi OS console) that can reach your controller. Every script
 checks for these on startup and names anything missing.
-
-The scripts also run under `zsh`, macOS's default shell - for example,
-`zsh sync_lists.sh` works the same as `bash sync_lists.sh`. CI tests both
-shells on Linux and macOS.
 
 <details>
 <summary><b>Install commands for common distributions</b></summary>
 
-- Debian / Ubuntu / WSL: `sudo apt-get update && sudo apt-get install -y bash curl jq gawk coreutils findutils`
-- Fedora / RHEL / CentOS 8+: `sudo dnf install -y bash curl jq gawk coreutils findutils`
-- RHEL / CentOS 7: `sudo yum install -y bash curl jq gawk coreutils findutils`
-- Arch Linux: `sudo pacman -S --needed bash curl jq gawk coreutils findutils`
-- Alpine Linux: `sudo apk add bash curl jq gawk coreutils findutils`
-- openSUSE: `sudo zypper install -y bash curl jq gawk coreutils findutils`
-- macOS (Homebrew): `brew install bash curl jq gawk coreutils findutils`
+- Debian / Ubuntu / WSL: `sudo apt-get update && sudo apt-get install -y curl jq`
+- Fedora / RHEL / CentOS 8+: `sudo dnf install -y jq`
+- RHEL / CentOS 7 (EOL, upgrade if you can): `sudo yum install -y epel-release && sudo yum install -y jq` -
+  `jq` was never in the base/extras repos on 7, only in EPEL
+- Arch Linux: `sudo pacman -S --needed jq`
+- Alpine Linux: `sudo apk add bash curl jq` (Alpine's default shell is
+  `ash`, not bash or zsh, so `bash` does need installing here)
+- openSUSE: `sudo zypper install -y jq findutils` (its minimal image is
+  missing `find`)
+- macOS (Homebrew): `brew install jq`
 
 On a stock UniFi OS console (confirmed with a Dream Machine), `bash`,
 `curl`, `awk`, and `jq` are all already present - no extra installs

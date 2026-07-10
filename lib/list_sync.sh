@@ -246,8 +246,9 @@ _category_resolve_raw() {
 
   # "http_code"/"fetch_rc" rather than "status": "status" is a read-only
   # special in zsh. The ${arr[@]+...} spelling expands to nothing when the
-  # array is empty - bash 4.3 (this project's minimum) treats a plain
-  # "${arr[@]}" of an empty array as an unbound-variable error under set -u.
+  # array is empty - bash before 4.4 (this project's minimum is 4.0) treats
+  # a plain "${arr[@]}" of an empty array as an unbound-variable error under
+  # set -u.
   local -a cond_args=()
   if [[ "$want_conditional" == "1" ]]; then
     [[ -n "$lm" ]] && cond_args+=(-z "$lm")

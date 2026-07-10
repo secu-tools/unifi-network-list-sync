@@ -25,16 +25,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bash curl jq gawk coreutils findutils shellcheck zsh
+          sudo apt-get install -y curl jq shellcheck zsh
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          # macOS ships bash 3.2 (GPLv2-only, over a decade old); this
-          # project needs bash 4.3+. Install a modern one via Homebrew and
-          # put it ahead of /bin on PATH for the rest of this job, so later
-          # steps that explicitly invoke `bash script.sh` pick it up.
-          brew install bash curl jq gawk coreutils findutils shellcheck
+          # macOS's stock bash is 3.2, too old to test the bash code path -
+          # install a newer one and put it ahead of /bin on PATH.
+          brew install bash curl jq shellcheck
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
 
       - name: Show shell versions in use
