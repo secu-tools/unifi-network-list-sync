@@ -372,6 +372,58 @@ test_fetch_list_allows_either_scheme_on_redirect_for_an_http_feed() {
   assert_eq "=https,http" "$value" "an http:// feed has nothing to downgrade from, so redirects keep allowing either scheme"
 }
 
+# _fetch_list_curl_args_for <url> [verify_cert]: like
+# _curl_proto_redir_for, but records the whole curl argv (newline-joined,
+# with a trailing "__END__" sentinel so a match on the very last arg
+# still has a newline after it once command substitution strips the
+# string's own trailing newline) instead of just --proto-redir's value.
+_fetch_list_curl_args_for() {
+  local url="$1" verify_cert="${2:-}" out="$TMP_DIR/out.txt" recorded="$TMP_DIR/curl_args.txt"
+  : > "$recorded"
+  curl() { { printf '%s\n' "$@"; echo "__END__"; } > "$recorded"; return 1; }
+  if [[ -n "$verify_cert" ]]; then
+    fetch_list "$url" "$out" cat "" "$verify_cert" >/dev/null 2>&1 || true
+  else
+    fetch_list "$url" "$out" >/dev/null 2>&1 || true
+  fi
+  unset -f curl
+  cat "$recorded"
+}
+
+test_fetch_list_defaults_to_normal_verification() {
+  local args
+  args=$(_fetch_list_curl_args_for "https://example.com/list.txt")
+  assert_not_contains "$args" $'\n-k\n'
+}
+
+test_fetch_list_passes_k_when_verify_cert_is_false() {
+  local args
+  args=$(_fetch_list_curl_args_for "https://example.com/list.txt" "false")
+  assert_contains "$args" $'\n-k\n'
+}
+
+test_fetch_list_passes_pinnedpubkey_for_a_sha256_pin() {
+  local args
+  args=$(_fetch_list_curl_args_for "https://example.com/list.txt" "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+  assert_contains "$args" $'\n--pinnedpubkey\nsha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n'
+}
+
+test_fetch_list_warns_when_verify_cert_is_false() {
+  local out="$TMP_DIR/out.txt" warnings
+  curl() { return 1; }
+  warnings=$(fetch_list "https://example.com/list.txt" "$out" cat "" "false" 2>&1 >/dev/null) || true
+  unset -f curl
+  assert_contains "$warnings" "TLS verification is OFF"
+}
+
+test_fetch_list_does_not_warn_by_default() {
+  local out="$TMP_DIR/out.txt" warnings
+  curl() { return 1; }
+  warnings=$(fetch_list "https://example.com/list.txt" "$out" 2>&1 >/dev/null) || true
+  unset -f curl
+  assert_not_contains "$warnings" "TLS verification is OFF"
+}
+
 # --- fetch_category_content: once-per-run fetch, skip-if-unchanged, --force ---
 #
 # _list_state_fetch is stubbed for every test that exercises conditional-
@@ -421,6 +473,38 @@ test_fetch_category_content_first_run_fetches_unconditionally_and_records_state(
   assert_eq "https://example.com/a.txt" "$(jq -r '.firehol_level1.url' <<<"$state")"
   assert_eq "Tue, 07 Jul 2026 14:28:48 GMT" "$(jq -r '.firehol_level1.last_modified' <<<"$state")"
   assert_eq '"v1"' "$(jq -r '.firehol_level1.etag' <<<"$state")"
+}
+
+test_fetch_category_content_passes_verify_cert_through_to_the_fetch() {
+  local captured="$TMP_DIR/verify_cert_arg.log"
+  _list_state_fetch() {
+    local verify_cert="$4"
+    echo "$verify_cert" > "$captured"
+    echo "hello" > "$2"
+    echo "200"
+    return 0
+  }
+  local out="$TMP_DIR/out.list"
+  fetch_category_content "firehol_level1" "https://example.com/a.txt" "cat" "" \
+    "$STATE_FILE" 0 "$out" "$RAW_DIR" "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" >/dev/null 2>&1
+  unset -f _list_state_fetch
+  assert_eq "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" "$(cat "$captured")"
+}
+
+test_fetch_category_content_defaults_verify_cert_to_true() {
+  local captured="$TMP_DIR/verify_cert_arg.log"
+  _list_state_fetch() {
+    local verify_cert="$4"
+    echo "$verify_cert" > "$captured"
+    echo "hello" > "$2"
+    echo "200"
+    return 0
+  }
+  local out="$TMP_DIR/out.list"
+  fetch_category_content "firehol_level1" "https://example.com/a.txt" "cat" "" \
+    "$STATE_FILE" 0 "$out" "$RAW_DIR" >/dev/null 2>&1
+  unset -f _list_state_fetch
+  assert_eq "true" "$(cat "$captured")"
 }
 
 test_fetch_category_content_second_run_skips_entirely_when_not_modified() {

@@ -201,6 +201,17 @@ test_resolve_site_warns_on_stderr_when_verify_cert_is_false() {
   assert_contains "$stderr_out" "10.0.0.1"
 }
 
+test_resolve_site_does_not_warn_when_verify_cert_is_absent() {
+  # verify_cert now defaults to true (normal CA verification) when the
+  # field is absent entirely - was false ("no verification") until this
+  # change.
+  echo '{"name": "Epsilon", "host": "https://10.0.0.5", "api_key": "k", "unifi_site": "already-set", "groups": {}}' > "$SITES_DIR/epsilon.json"
+  local site stderr_out
+  site=$(get_site "$SITES_DIR" "Epsilon")
+  stderr_out=$(resolve_site "$site" 2>&1 >/dev/null)
+  assert_empty "$stderr_out"
+}
+
 test_resolve_site_does_not_warn_when_verify_cert_is_system() {
   echo '{"name": "Gamma", "host": "https://10.0.0.3", "api_key": "k", "verify_cert": "system", "unifi_site": "already-set", "groups": {}}' > "$SITES_DIR/gamma.json"
   local site stderr_out
@@ -211,10 +222,41 @@ test_resolve_site_does_not_warn_when_verify_cert_is_system() {
 
 test_resolve_site_does_not_warn_when_verify_cert_is_a_pin() {
   echo '{"name": "Delta", "host": "https://10.0.0.4", "api_key": "k", "verify_cert": "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "unifi_site": "already-set", "groups": {}}' > "$SITES_DIR/delta.json"
+  # Pin mode also runs _unifi_check_pin_cert_validity (see the tests
+  # below) - stubbed here to a silent pass so this test is only about the
+  # [WARN] (which stays silent for pin mode) and never touches the
+  # network either.
+  _unifi_check_pin_cert_validity() { return 0; }
   local site stderr_out
   site=$(get_site "$SITES_DIR" "Delta")
   stderr_out=$(resolve_site "$site" 2>&1 >/dev/null)
+  unset -f _unifi_check_pin_cert_validity
   assert_empty "$stderr_out"
+}
+
+test_resolve_site_fails_when_a_pins_certificate_is_not_currently_valid() {
+  echo '{"name": "Delta", "host": "https://10.0.0.4", "api_key": "k", "verify_cert": "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "unifi_site": "already-set", "groups": {}}' > "$SITES_DIR/delta.json"
+  _unifi_check_pin_cert_validity() { echo "[ERROR] fake expired" >&2; return 1; }
+  local site output rc=0
+  site=$(get_site "$SITES_DIR" "Delta")
+  output=$(resolve_site "$site" 2>&1) || rc=$?
+  unset -f _unifi_check_pin_cert_validity
+  assert_status 1 "$rc"
+  assert_contains "$output" "fake expired"
+}
+
+test_resolve_site_never_checks_cert_validity_for_non_pin_modes() {
+  # _unifi_check_pin_cert_validity is pin-mode-only overhead (a live
+  # network probe) - it must not run at all for true/"system"/false, only
+  # for a sha256// pin.
+  echo '{"name": "Gamma", "host": "https://10.0.0.3", "api_key": "k", "verify_cert": "system", "unifi_site": "already-set", "groups": {}}' > "$SITES_DIR/gamma.json"
+  _unifi_check_pin_cert_validity() { echo "should not have been called" >&2; return 1; }
+  local site output rc=0
+  site=$(get_site "$SITES_DIR" "Gamma")
+  output=$(resolve_site "$site" 2>&1 >/dev/null) || rc=$?
+  unset -f _unifi_check_pin_cert_validity
+  assert_status 0 "$rc"
+  assert_not_contains "$output" "should not have been called"
 }
 
 test_config_require_sites_dir_exits_when_no_site_files_exist() {

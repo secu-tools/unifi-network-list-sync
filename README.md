@@ -169,9 +169,7 @@ One file per UniFi site/controller, copied from
   pass on the command line.
 - `host` - controller base URL including scheme, e.g. `https://192.168.1.1`.
 - `api_key` - the API key from Setup step 2.
-- `verify_cert` - TLS certificate verification mode. Defaults to `false`
-  (most local controllers are self-signed) - see
-  [Certificate verification](#certificate-verification).
+- `verify_cert` - see [Certificate verification](#certificate-verification).
 - `group_max_members` - max members per firewall group, default `5000`.
   Lowering it is safe; raising it is not recommended - UniFi gateways can
   become slow or unstable with much larger groups.
@@ -201,19 +199,20 @@ duplicates alongside them. See [sync_groups.sh](#scripts).
 
 ### Certificate verification
 
-`verify_cert` takes one of:
+`verify_cert` (site or list entry) takes one of:
 
-- `false` / omitted (default) - no TLS verification.
-- `true` / `"system"` - normal verification against your system's CA
-  store. Only works if the controller has a CA-trusted certificate.
-- one or more `"sha256//<base64>"` pins, `;`-separated - **recommended**.
-  Pins the controller's public key (curl's `--pinnedpubkey`), which
-  works with a self-signed certificate but still catches a swapped one.
-  Use two pins during a certificate rotation.
+- `true` / `"system"` / omitted (default) - normal verification against
+  your system's CA store. Only works if the certificate is CA-trusted.
+- `false` - no TLS verification. Only allowed when `host`/`url` is
+  `http://` - config validation refuses `false` paired with `https://`,
+  and refuses anything but `false` paired with `http://`.
+- one or more `"sha256//<base64>"` pins, `;`-separated - **recommended**
+  for a self-signed controller. Pins the public key (curl's
+  `--pinnedpubkey`), which works with a self-signed certificate but still
+  catches a swapped or expired one. Use two pins during a rotation.
 
 Get the current pin with `./get_cert_pin.sh https://192.168.1.1` (or
-`./get_cert_pin.sh my-site` for an already-configured site). It just
-prints the pin plus subject/issuer/expiry for you to check.
+`./get_cert_pin.sh my-site` for an already-configured site).
 
 ### Lists (`config/lists.json`)
 
@@ -270,6 +269,7 @@ Each entry:
   site's own `auto_expand_groups` set to `true` for this category to grow
   past its existing groups.
 - `url` - http(s) URL to download the list from.
+- `verify_cert` - optional; see [Certificate verification](#certificate-verification).
 - `preprocess` - optional text filter for plain-text feeds, e.g.
   `cut -d' ' -f1` to keep the first field. Not a free-form shell command:
   only `cat`, `cut`, `grep`, `tr`, `head`, `tail` (chained with `|`) are

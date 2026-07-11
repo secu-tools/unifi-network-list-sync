@@ -2,7 +2,7 @@
   "name": "Main Site",
   "host": "https://192.0.2.1",
   "api_key": "REPLACE_WITH_UNIFI_API_KEY",
-  "verify_cert": false,
+  "verify_cert": "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
   "group_max_members": 5000,
   "auto_expand_groups": false,
   "groups": {}

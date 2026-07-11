@@ -203,8 +203,15 @@ resolve_site() {
   local existing site_name host api_key verify_cert segment
 
   host=$(jq -r '.host' <<<"$site_json")
-  verify_cert=$(jq -r '.verify_cert // false' <<<"$site_json")
+  # Not ".verify_cert // true": jq's "//" falls through to the right-hand
+  # side for a JSON `false` too, same as null/missing (see
+  # site_auto_expand_groups below for the same gotcha) - that would
+  # silently turn an explicit "verify_cert": false back into "true" here.
+  verify_cert=$(jq -r 'if has("verify_cert") then .verify_cert else true end' <<<"$site_json")
   _unifi_warn_if_cert_unverified "$verify_cert" "$host"
+  if [[ "$verify_cert" == sha256//* ]]; then
+    _unifi_check_pin_cert_validity "$host" || return 1
+  fi
 
   existing=$(jq -r '.unifi_site // empty' <<<"$site_json")
   if [[ -n "$existing" ]]; then

@@ -11,10 +11,12 @@
 # the site name segment used in the URL path (usually "default"), not the
 # internal site UUID.
 #
-# "verify_cert" (see lib/validate.sh for the grammar) is false/absent (no
-# verification - the default), true/"system" (normal CA verification), or
-# one or more ';'-separated "sha256//<base64>" pins (curl --pinnedpubkey;
-# recommended for a self-signed controller - see ./get_cert_pin.sh).
+# "verify_cert" (see lib/validate.sh for the grammar) is true/"system"/
+# absent (normal CA verification - the default), false (no verification;
+# only allowed when host is http://, checked at config-validation time),
+# or one or more ';'-separated "sha256//<base64>" pins (curl
+# --pinnedpubkey; recommended for a self-signed controller - see
+# ./get_cert_pin.sh).
 #
 # Security notes:
 #   - The API key is passed to curl via a private temp config file (-K),
@@ -39,20 +41,45 @@ _unifi_is_object_id() {
 # -S alongside -s: response body stays silent, but curl's own TLS error
 # text still reaches stderr, next to _unifi_report_tls_failure's [ERROR].
 _unifi_curl_opts() {
-  local verify_cert="$1"
+  local verify_cert="$1" extra
   _UNIFI_CURL_OPTS=(-sS --connect-timeout 10 --max-time 60 --max-redirs 3)
+  while IFS= read -r extra; do
+    _UNIFI_CURL_OPTS+=("$extra")
+  done < <(_verify_cert_curl_opts "$verify_cert")
+}
+
+# _verify_cert_curl_opts <verify_cert>
+# Prints the curl flags implementing verify_cert's three modes, one per
+# line: true/"system" -> nothing (normal verification); one or more
+# "sha256//" pins -> "-k" plus "--pinnedpubkey <pins>" (--pinnedpubkey
+# checks independently of chain-of-trust, so -k is still needed for a
+# self-signed cert to get that far); anything else (false/absent) -> "-k"
+# alone. Shared by _unifi_curl_opts (UniFi API calls) and
+# lib/list_sync.sh's fetch functions (list downloads) - same grammar,
+# different base curl flags around it.
+_verify_cert_curl_opts() {
+  local verify_cert="$1"
   case "$verify_cert" in
     sha256//*)
-      # --pinnedpubkey checks the pin independently of chain-of-trust, so
-      # -k is still needed - a self-signed cert would otherwise fail
-      # verification before curl gets to compare the pin.
-      _UNIFI_CURL_OPTS+=(-k --pinnedpubkey "$verify_cert")
+      printf -- '-k\n--pinnedpubkey\n%s\n' "$verify_cert"
       ;;
     true|system)
       ;;
     *)
-      _UNIFI_CURL_OPTS+=(-k)
+      printf -- '-k\n'
       ;;
+  esac
+}
+
+# _verify_cert_is_off <verify_cert>
+# True if verify_cert leaves TLS verification off entirely (false or
+# absent) - neither true/"system" nor a sha256// pin. Shared by
+# _unifi_warn_if_cert_unverified (site/API calls) and lib/list_sync.sh's
+# fetch warning (list downloads).
+_verify_cert_is_off() {
+  case "$1" in
+    true|system|sha256//*) return 1 ;;
+    *) return 0 ;;
   esac
 }
 
@@ -99,7 +126,10 @@ _unifi_site_vars() {
   _host=$(jq -r '.host' <<<"$site_json")
   _api_key=$(jq -r '.api_key' <<<"$site_json")
   _site=$(jq -r '.unifi_site' <<<"$site_json")
-  _verify_cert=$(jq -r '.verify_cert // false' <<<"$site_json")
+  # Not ".verify_cert // true": jq's "//" falls through to the right-hand
+  # side for a JSON `false` too, same as null/missing - that would
+  # silently turn an explicit "verify_cert": false back into "true" here.
+  _verify_cert=$(jq -r 'if has("verify_cert") then .verify_cert else true end' <<<"$site_json")
 }
 
 # --- Certificate pin discovery (trust-on-first-use) --------------------
@@ -111,12 +141,16 @@ _unifi_site_vars() {
 # caller-facing message says so.
 
 # _unifi_parse_hostport <host-url>
-# Splits a "https://host[:port]" or "https://[ipv6]:[port]" URL (already
-# validated by lib/validate.sh's host pattern) into hostname and port,
-# printed on two lines. Defaults the port to 443 when absent.
+# Splits a "https://host[:port]" or "https://[ipv6]:[port]" URL into
+# hostname and port, printed on two lines. Defaults the port to 443 when
+# absent. Strips any trailing path/query first - the host is usually
+# already bare (validated by lib/validate.sh's host pattern), but
+# unifi_resolve_final_url's output (curl's %{url_effective}) always
+# includes at least a trailing "/".
 _unifi_parse_hostport() {
   local url="$1" rest host port
   rest="${url#*://}"
+  rest="${rest%%[/?]*}"
   if [[ "$rest" == \[* ]]; then
     host="${rest#\[}"
     host="${host%%\]*}"
@@ -137,33 +171,46 @@ _unifi_parse_hostport() {
 # _unifi_run_with_timeout <seconds> <outfile> <command...>
 # Runs a command with a hard wall-clock deadline, writing its stdout to
 # outfile. Reimplements GNU coreutils' `timeout` (stock macOS lacks it)
-# with plain job control. Always returns 0; callers judge success by
-# whether outfile ended up with anything in it.
+# by polling rather than a second "watcher" background job racing a
+# `wait` on the first: that shape (two outstanding background jobs, one
+# `wait`ing on the other while a second is also live) hits a real bash
+# bug where a fast-finishing job's completion is missed and `wait` blocks
+# for the full deadline anyway - reliably, whenever this function's own
+# caller is itself running inside a $(...) subshell (exactly how every
+# caller here does use it). A single background job, polled with `kill
+# -0` instead of `wait`ing on it directly, sidesteps that entirely.
+# Always returns 0; callers judge success by whether outfile ended up
+# with anything in it.
 _unifi_run_with_timeout() {
   local secs="$1" outfile="$2"; shift 2
   ( "$@" < /dev/null > "$outfile" 2>/dev/null ) &
-  local pid=$!
-  ( sleep "$secs" 2>/dev/null; kill -TERM "$pid" 2>/dev/null ) &
-  local watcher=$!
+  local pid=$! elapsed_ms=0 poll_ms=100 timeout_ms=$(( secs * 1000 ))
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( elapsed_ms >= timeout_ms )); then
+      kill -TERM "$pid" 2>/dev/null || true
+      break
+    fi
+    sleep 0.1
+    elapsed_ms=$(( elapsed_ms + poll_ms ))
+  done
   # `|| true`: a signal-killed wait returning 128+signum is expected here,
   # not a real failure - but left unguarded it trips zsh's set -e inside
   # $(...) (unlike bash), aborting the caller instead of just this probe.
   wait "$pid" 2>/dev/null || true
-  kill "$watcher" 2>/dev/null || true
-  wait "$watcher" 2>/dev/null || true
   return 0
 }
 
-# unifi_fetch_cert_pin <host-url>
-# Connects to host-url live and prints its certificate's current
-# "sha256//<base64>" pin (curl --pinnedpubkey format). Prints nothing and
-# returns 1 if openssl is missing, the connection fails, or it doesn't
-# complete within 10 seconds. TOFU - not itself a security check.
-unifi_fetch_cert_pin() {
-  local host_url="$1"
+# _unifi_fetch_live_cert_transcript <host-url> <out-file>
+# Connects to host-url live and writes openssl s_client's raw transcript
+# to out-file (the caller's to clean up) - the shared primitive behind
+# _unifi_fetch_live_cert_pem and unifi_fetch_cert_details below, so
+# neither has to duplicate the connect logic. Returns 1 if openssl is
+# missing or host-url can't be parsed; a failed/timed-out connection is
+# not itself a failure here - it just leaves out-file empty, same as
+# _unifi_run_with_timeout's own contract.
+_unifi_fetch_live_cert_transcript() {
+  local host_url="$1" out_file="$2" host port target
   command -v openssl >/dev/null 2>&1 || return 1
-
-  local host port target out pin
   { read -r host; read -r port; } < <(_unifi_parse_hostport "$host_url")
   [[ -z "$host" ]] && return 1
   if [[ "$host" == *:* ]]; then
@@ -171,25 +218,100 @@ unifi_fetch_cert_pin() {
   else
     target="$host:$port"
   fi
-
-  local pubkey_pem
-  out=$(mktemp) || return 1
-  _unifi_run_with_timeout 10 "$out" \
+  _unifi_run_with_timeout 10 "$out_file" \
     openssl s_client -connect "$target" -servername "$host"
-  # Checked for emptiness on its own before going further: a failed
-  # connection leaves "$out" empty, and piping that straight into
-  # dgst/base64 would compute the hash of zero bytes and return it as if
-  # it were a real pin, instead of failing.
-  pubkey_pem=$(openssl x509 -pubkey -noout < "$out" 2>/dev/null) || true
-  rm -f "$out"
-  [[ -z "$pubkey_pem" ]] && return 1
+  return 0
+}
 
-  pin=$(printf '%s' "$pubkey_pem" \
+# _unifi_fetch_live_cert_pem <host-url>
+# Connects to host-url live and prints the PEM certificate it presents
+# right now. Prints nothing and returns 1 if openssl is missing, the
+# connection fails, or it doesn't complete within 10 seconds. Shared by
+# unifi_fetch_cert_pin and _unifi_check_pin_cert_validity below.
+# (unifi_fetch_cert_details, further down, needs both the cert and the
+# connection's "Verify return code" - it calls
+# _unifi_fetch_live_cert_transcript directly instead, so both come from
+# one connection rather than two.)
+_unifi_fetch_live_cert_pem() {
+  local host_url="$1" out cert_pem
+  out=$(mktemp) || return 1
+  _unifi_fetch_live_cert_transcript "$host_url" "$out" || { rm -f "$out"; return 1; }
+  cert_pem=$(openssl x509 < "$out" 2>/dev/null) || true
+  rm -f "$out"
+  [[ -z "$cert_pem" ]] && return 1
+  printf '%s\n' "$cert_pem"
+}
+
+# unifi_fetch_cert_pin <host-url>
+# Prints host-url's current certificate as a "sha256//<base64>" pin
+# (curl --pinnedpubkey format). Same failure modes as
+# _unifi_fetch_live_cert_pem. TOFU - not itself a security check.
+unifi_fetch_cert_pin() {
+  local host_url="$1" cert_pem pin
+  cert_pem=$(_unifi_fetch_live_cert_pem "$host_url") || return 1
+
+  pin=$(openssl x509 -pubkey -noout <<<"$cert_pem" 2>/dev/null \
         | openssl pkey -pubin -outform der 2>/dev/null \
         | openssl dgst -sha256 -binary 2>/dev/null \
         | openssl base64 -A 2>/dev/null) || true
   [[ -z "$pin" ]] && return 1
   printf 'sha256//%s\n' "$pin"
+}
+
+# _unifi_cert_pem_is_valid_now <cert-pem>
+# True if cert-pem is currently within its validity window (not expired,
+# not yet valid) - checked via openssl's own X.509 date validation
+# (openssl verify), not curl's: curl's own date checks are disabled by -k
+# in pin mode (see _unifi_curl_opts), so without this, an expired-but-
+# correctly-pinned certificate would be accepted forever.
+_unifi_cert_pem_is_valid_now() {
+  local cert_pem="$1" cert_file rc
+  cert_file=$(mktemp) || return 1
+  printf '%s\n' "$cert_pem" > "$cert_file"
+  openssl verify -CAfile "$cert_file" -partial_chain "$cert_file" >/dev/null 2>&1
+  rc=$?
+  rm -f "$cert_file"
+  return "$rc"
+}
+
+# _unifi_check_pin_cert_validity <host>
+# For pin-mode verify_cert: confirms the certificate host presents right
+# now is currently valid (see _unifi_cert_pem_is_valid_now). Pin mode's
+# security guarantee depends on this, so unlike the best-effort pin
+# lookups above, a missing openssl is a hard failure here, not a silent
+# skip. Prints [ERROR] and returns 1 on any failure; returns 0 (silent)
+# only when the live certificate is currently valid.
+_unifi_check_pin_cert_validity() {
+  local host="$1" cert_pem
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "[ERROR] openssl is required to verify certificate dates for $host in pin mode." >&2
+    return 1
+  fi
+  cert_pem=$(_unifi_fetch_live_cert_pem "$host") || {
+    echo "[ERROR] Could not fetch a certificate from $host to check its validity dates." >&2
+    return 1
+  }
+  if ! _unifi_cert_pem_is_valid_now "$cert_pem"; then
+    echo "[ERROR] Certificate presented by $host is not currently valid (expired or not yet valid)." >&2
+    return 1
+  fi
+  return 0
+}
+
+# unifi_resolve_final_url <url>
+# Follows redirects (curl -L) and prints the number of redirects followed
+# and the final URL landed on, on two lines. Used by ./get_cert_pin.sh so
+# a http:// argument that a server upgrades to https:// via a real
+# redirect still gets pinned at the right place - curl does not preload
+# HSTS, so this only catches an actual redirect response, not a
+# browser-style implicit upgrade. Prints nothing and returns 1 if the
+# request could not be completed at all.
+unifi_resolve_final_url() {
+  local url="$1" out
+  out=$(curl -sL -k -o /dev/null -w '%{num_redirects}\n%{url_effective}' \
+    --connect-timeout 10 --max-time 20 --max-redirs 5 "$url" 2>/dev/null) || return 1
+  [[ -z "$out" ]] && return 1
+  printf '%s\n' "$out"
 }
 
 # _unifi_pin_matches_any <pin> <configured>: is pin one of configured's
@@ -209,25 +331,22 @@ _unifi_pin_matches_any() {
 
 # unifi_fetch_cert_details <host-url>
 # Like unifi_fetch_cert_pin, but for ./get_cert_pin.sh's fuller output:
-# prints "subject=...", "issuer=...", "notAfter=...", "pin=sha256//..."
-# on separate lines. Same failure modes as unifi_fetch_cert_pin.
+# prints "subject=...", "issuer=...", "notAfter=...", "pin=sha256//...",
+# "valid=true"/"valid=false" (see _unifi_cert_pem_is_valid_now),
+# "trusted=true"/"trusted=false" (from the same connection's own "Verify
+# return code" - openssl's default verification against the system's CA
+# store, independent of curl's) on separate lines. One connection total -
+# calling _unifi_fetch_live_cert_transcript directly, rather than through
+# _unifi_fetch_live_cert_pem plus a second connection to also check trust,
+# matters here: a slow-to-answer controller makes that difference very
+# noticeable. Same failure modes as _unifi_fetch_live_cert_pem.
 unifi_fetch_cert_details() {
-  local host_url="$1"
-  command -v openssl >/dev/null 2>&1 || return 1
-
-  local host port target out cert_pem pin subject issuer not_after
-  { read -r host; read -r port; } < <(_unifi_parse_hostport "$host_url")
-  [[ -z "$host" ]] && return 1
-  if [[ "$host" == *:* ]]; then
-    target="[$host]:$port"
-  else
-    target="$host:$port"
-  fi
-
+  local host_url="$1" out cert_pem pin subject issuer not_after valid trusted
   out=$(mktemp) || return 1
-  _unifi_run_with_timeout 10 "$out" \
-    openssl s_client -connect "$target" -servername "$host"
+  _unifi_fetch_live_cert_transcript "$host_url" "$out" || { rm -f "$out"; return 1; }
   cert_pem=$(openssl x509 < "$out" 2>/dev/null) || true
+  trusted=false
+  grep -q "Verify return code: 0" "$out" 2>/dev/null && trusted=true
   rm -f "$out"
   [[ -z "$cert_pem" ]] && return 1
 
@@ -240,10 +359,15 @@ unifi_fetch_cert_details() {
         | openssl base64 -A 2>/dev/null) || true
   [[ -z "$pin" ]] && return 1
 
+  valid=false
+  _unifi_cert_pem_is_valid_now "$cert_pem" && valid=true
+
   printf 'subject=%s\n' "$subject"
   printf 'issuer=%s\n' "$issuer"
   printf 'notAfter=%s\n' "$not_after"
   printf 'pin=sha256//%s\n' "$pin"
+  printf 'valid=%s\n' "$valid"
+  printf 'trusted=%s\n' "$trusted"
 }
 
 # _unifi_warn_if_cert_unverified <verify_cert> <host>
@@ -253,9 +377,7 @@ unifi_fetch_cert_details() {
 # only, never a reason to fail the run.
 _unifi_warn_if_cert_unverified() {
   local verify_cert="$1" host="$2" pin
-  case "$verify_cert" in
-    true|system|sha256//*) return 0 ;;
-  esac
+  _verify_cert_is_off "$verify_cert" || return 0
   echo "[WARN] TLS verification is OFF for $host." >&2
   pin=$(unifi_fetch_cert_pin "$host" 2>/dev/null) || true
   if [[ -n "$pin" ]]; then

@@ -23,6 +23,8 @@ source "$_LIST_SYNC_DIR/ip_sort.sh"
 source "$_LIST_SYNC_DIR/cidr_merge.sh"
 source "$_LIST_SYNC_DIR/validate.sh"
 source "$_LIST_SYNC_DIR/list_state.sh"
+# fetch_list below needs _verify_cert_curl_opts/_verify_cert_is_off.
+source "$_LIST_SYNC_DIR/unifi_api.sh"
 
 # Some upstream feeds (AWS, GCP) publish their ranges as JSON rather than
 # one CIDR per line. The "preprocess" pipeline is deliberately restricted
@@ -126,7 +128,8 @@ _extract_and_normalize() {
   return 0
 }
 
-# fetch_list <url> <out_sorted_file> [preprocess_pipeline] [json_path]
+# fetch_list <url> <out_sorted_file> [preprocess_pipeline] [json_path] \
+#            [verify_cert]
 # Simple, uncached entry point: downloads url once and extracts/normalizes
 # it into out_sorted_file (see _extract_and_normalize). No caching of any
 # kind - every call hits the network. This is what sync_lists.sh's own
@@ -135,11 +138,14 @@ _extract_and_normalize() {
 # list fetched once (and is what most of this file's own tests exercise
 # the extraction rules through).
 #
-# curl hardening: no -k, so https:// feeds are always cert-verified.
-# Redirects are capped, and an https:// feed can't be redirected down to
-# plaintext http. Download size is capped at 100 MB, retries 5 times.
+# curl hardening: redirects are capped, and an https:// feed can't be
+# redirected down to plaintext http. Download size is capped at 100 MB,
+# retries 5 times. verify_cert (default "true" - same grammar as a
+# site's, see lib/validate.sh) controls certificate verification; a
+# [WARN] is printed when it leaves verification off.
 fetch_list() {
   local url="$1" out="$2" preprocess="${3:-cat}" json_path="${4:-}"
+  local verify_cert="${5:-true}"
   local raw proto_redir
 
   if ! _validate_extraction_spec "$url" "$preprocess" "$json_path"; then
@@ -150,11 +156,17 @@ fetch_list() {
     https://*) proto_redir="=https" ;;
     *)         proto_redir="=https,http" ;;
   esac
+  _verify_cert_is_off "$verify_cert" && echo "[WARN] TLS verification is OFF for $url." >&2
+
+  local -a tls_opts=() extra
+  while IFS= read -r extra; do
+    tls_opts+=("$extra")
+  done < <(_verify_cert_curl_opts "$verify_cert")
 
   raw=$(mktemp)
   if ! curl "$url" -o "$raw" -sfL --connect-timeout 30 --max-time 180 \
        --max-redirs 5 --proto-redir "$proto_redir" --max-filesize 104857600 \
-       --retry 5; then
+       --retry 5 "${tls_opts[@]}"; then
     echo "[WARN] Unable to get list from: $url" >&2
     rm -f "$raw"
     return 1
@@ -207,7 +219,8 @@ _category_reset_url_memos() {
   _CATEGORY_URL_ETAG=()
 }
 
-# _category_resolve_raw <url> <want_conditional> <last_modified> <etag> <raw_tmp_dir>
+# _category_resolve_raw <url> <want_conditional> <last_modified> <etag> \
+#                        <raw_tmp_dir> <verify_cert>
 # Resolves raw content for url, reusing this run's in-run memo when
 # possible instead of hitting the network again. On success, sets
 # _RESOLVED_STATUS to "raw" (with _RESOLVED_RAW_FILE/_RESOLVED_LM/
@@ -223,9 +236,10 @@ _category_reset_url_memos() {
 # also wanted a conditional fetch; a caller that must have real content
 # (want_conditional=0) instead performs one real fetch and upgrades the
 # memo, so any later category sharing the url reuses that instead of
-# hitting the network a third time.
+# hitting the network a third time. verify_cert is only consulted when a
+# network fetch actually happens - see _list_state_fetch.
 _category_resolve_raw() {
-  local url="$1" want_conditional="$2" lm="$3" etag="$4" raw_tmp_dir="$5"
+  local url="$1" want_conditional="$2" lm="$3" etag="$4" raw_tmp_dir="$5" verify_cert="$6"
   _RESOLVED_STATUS=""
   _RESOLVED_RAW_FILE=""
   _RESOLVED_LM=""
@@ -260,7 +274,7 @@ _category_resolve_raw() {
     [[ -n "$etag" ]] && cond_args+=(-H "If-None-Match: $etag")
   fi
 
-  http_code=$(_list_state_fetch "$url" "$tmp" "$headers" ${cond_args[@]+"${cond_args[@]}"})
+  http_code=$(_list_state_fetch "$url" "$tmp" "$headers" "$verify_cert" ${cond_args[@]+"${cond_args[@]}"})
   fetch_rc=$?
   if (( fetch_rc != 0 )); then
     rm -f "$tmp" "$headers"
@@ -292,7 +306,8 @@ _category_resolve_raw() {
 }
 
 # fetch_category_content <category> <url> <preprocess> <json_path> \
-#                         <state_file> <force> <out_file> [raw_tmp_dir]
+#                         <state_file> <force> <out_file> [raw_tmp_dir] \
+#                         [verify_cert]
 # Returns:
 #   0 ("changed")   - out_file holds fresh processed content; push it.
 #   2 ("unchanged") - nothing to push this run; out_file is not written.
@@ -307,9 +322,16 @@ _category_resolve_raw() {
 # on success - but the resulting state (last_modified/etag/content_hash)
 # is still recorded, so the next non-forced run resumes the normal skip
 # logic from there.
+#
+# verify_cert (default "true" - same grammar as a site's, see
+# lib/validate.sh) is only consulted when a network fetch actually
+# happens - a category resolved from this run's in-run memo or a "304 Not
+# Modified" response never touches curl at all, so there is nothing for
+# it to apply to.
 fetch_category_content() {
   local category="$1" url="$2" preprocess="$3" json_path="$4"
   local state_file="$5" force="$6" out_file="$7" raw_tmp_dir="${8:-.}"
+  local verify_cert="${9:-true}"
 
   if ! _validate_extraction_spec "$url" "$preprocess" "$json_path"; then
     return 1
@@ -338,7 +360,7 @@ fetch_category_content() {
   local want_conditional=0
   [[ "$usable_entry" == "1" ]] && want_conditional=1
 
-  if ! _category_resolve_raw "$url" "$want_conditional" "$stored_lm" "$stored_etag" "$raw_tmp_dir"; then
+  if ! _category_resolve_raw "$url" "$want_conditional" "$stored_lm" "$stored_etag" "$raw_tmp_dir" "$verify_cert"; then
     echo "[WARN] Unable to get list from: $url" >&2
     return 1
   fi

@@ -130,6 +130,9 @@ validate_site_json() {
         elif ($vc | type) == "string" and ($vc | test("^sha256//[A-Za-z0-9+/]{43}=(;sha256//[A-Za-z0-9+/]{43}=)*$")) then empty
         else "verify_cert must be true, false, \"system\", or one or more \"sha256//<base64>\" certificate pins separated by a semicolon (see README - Certificate verification)"
         end),
+      ((.host? // "") as $h | (.verify_cert?) as $vc |
+        if ($h | test("^http://")) and ($vc != false) then "cannot verify cert with http - set verify_cert to false, or use https"
+        else empty end),
       (if has("auto_expand_groups") and (.auto_expand_groups | type != "boolean") then "auto_expand_groups must be true or false" else empty end),
       (if has("unifi_site") and (.unifi_site | type != "string" or length == 0) then "unifi_site must be a non-empty string when present"
        elif has("unifi_site") and (.unifi_site | test("^[A-Za-z0-9_-]+$") | not) then "unifi_site may only contain letters, digits, hyphens, and underscores"
@@ -271,6 +274,16 @@ validate_lists_json() {
           elif ($v | test("^https?://") | not) then "lists[\($i)].url must be a string starting with http:// or https://"
           elif ($v | test("^https?://[^\"[:space:][:cntrl:]]+$") | not) then "lists[\($i)].url must not contain whitespace, double quotes, or control characters"
           else empty end),
+        (($e.verify_cert?) as $vc |
+          if $vc == null then empty
+          elif ($vc | type) == "boolean" then empty
+          elif ($vc | type) == "string" and $vc == "system" then empty
+          elif ($vc | type) == "string" and ($vc | test("^sha256//[A-Za-z0-9+/]{43}=(;sha256//[A-Za-z0-9+/]{43}=)*$")) then empty
+          else "lists[\($i)].verify_cert must be true, false, \"system\", or one or more \"sha256//<base64>\" certificate pins separated by a semicolon"
+          end),
+        ((($e.url? // "") | test("^http://")) as $is_http | ($e.verify_cert?) as $vc |
+          if $is_http and ($vc != false) then "lists[\($i)] cannot verify cert with http - set verify_cert to false, or use https"
+          else empty end),
         (if ($e | has("preprocess")) then
           (($e.preprocess) as $v |
             if ($v | type) != "string" then "lists[\($i)].preprocess must be a non-empty string when present"
@@ -305,6 +318,22 @@ validate_lists_json() {
     if ($cats | unique | length) != ($cats | length) then "lists[].category values must be unique" else empty end
   ' "$file" 2>&1)
   [[ -n "$dup_problem" ]] && all_problems="$all_problems$dup_problem"$'\n'
+
+  # A url shared by more than one category is fetched (and its
+  # verify_cert applied) only once per run, then reused for every other
+  # category with that same url (see lib/list_sync.sh's in-run memo) - so
+  # two entries sharing a url but disagreeing on verify_cert would
+  # silently apply whichever one happens to fetch first to both,
+  # regardless of what the other actually asked for.
+  local shared_url_problem
+  shared_url_problem=$(jq -r '
+    (.lists | group_by(.url) | .[] | select(length > 1) |
+      (map(if has("verify_cert") then .verify_cert else true end) | unique) as $vcs |
+      select(($vcs | length) > 1) |
+      "lists[] entries sharing url \(.[0].url) must all use the same verify_cert (the fetch is shared once)"
+    )
+  ' "$file" 2>&1)
+  [[ -n "$shared_url_problem" ]] && all_problems="$all_problems$shared_url_problem"$'\n'
 
   if [[ -n "$all_problems" ]]; then
     echo "[ERROR] Invalid lists config $file:" >&2

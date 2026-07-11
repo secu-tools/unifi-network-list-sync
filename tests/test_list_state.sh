@@ -174,7 +174,31 @@ test_list_state_fetch_downloads_and_reports_status_code_for_a_file_url() {
 
   out=$(mktemp)
   headers=$(mktemp)
-  _list_state_fetch "file://$src_root/$(basename "$src")" "$out" "$headers" >/dev/null
+  _list_state_fetch "file://$src_root/$(basename "$src")" "$out" "$headers" "true" >/dev/null
   assert_eq "hello" "$(cat "$out")"
   rm -f "$src" "$out" "$headers"
+}
+
+test_list_state_fetch_warns_when_verify_cert_is_false() {
+  curl() { return 1; }
+  local warnings
+  warnings=$(_list_state_fetch "https://example.com/list.txt" "$(mktemp)" "$(mktemp)" "false" 2>&1 >/dev/null) || true
+  unset -f curl
+  assert_contains "$warnings" "TLS verification is OFF"
+}
+
+test_list_state_fetch_does_not_warn_when_verify_cert_is_true() {
+  curl() { return 1; }
+  local warnings
+  warnings=$(_list_state_fetch "https://example.com/list.txt" "$(mktemp)" "$(mktemp)" "true" 2>&1 >/dev/null) || true
+  unset -f curl
+  assert_not_contains "$warnings" "TLS verification is OFF"
+}
+
+test_list_state_fetch_passes_k_to_curl_when_verify_cert_is_false() {
+  local recorded="$STATE_DIR/curl_args.txt"
+  curl() { { printf '%s\n' "$@"; echo "__END__"; } > "$recorded"; return 1; }
+  _list_state_fetch "https://example.com/list.txt" "$(mktemp)" "$(mktemp)" "false" >/dev/null 2>&1 || true
+  unset -f curl
+  assert_contains "$(cat "$recorded")" $'\n-k\n'
 }

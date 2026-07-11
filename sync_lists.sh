@@ -122,7 +122,7 @@ _run_sync() {
   # (site, entry) pair inside the site loop - with several sites, that
   # repeated jq parsing was pure duplicated work (8 jq calls per entry per
   # site, for values that never change between sites).
-  local -a e_display=() e_category=() e_template=() e_gtype=() e_min=() e_url=() e_preprocess=() e_jsonpath=() e_autoexpand=()
+  local -a e_display=() e_category=() e_template=() e_gtype=() e_min=() e_url=() e_preprocess=() e_jsonpath=() e_autoexpand=() e_verifycert=()
   for (( i = 0; i < list_count; i++ )); do
     entry=$(jq -c ".[$i]" <<<"$lists_json")
     e_display+=("$(jq -r '.display_name' <<<"$entry")")
@@ -134,6 +134,12 @@ _run_sync() {
     e_preprocess+=("$(jq -r '.preprocess // "cat"' <<<"$entry")")
     e_jsonpath+=("$(jq -r '.json_path // ""' <<<"$entry")")
     e_autoexpand+=("$(jq -r 'if has("auto_expand_groups") then (.auto_expand_groups | tostring) else "false" end' <<<"$entry")")
+    # Not ".verify_cert // true": jq's "//" falls through to the
+    # right-hand side for a JSON `false` too, same as null/missing (see
+    # lib/config.sh's site_auto_expand_groups for the same gotcha) - that
+    # would silently turn an explicit "verify_cert": false back into
+    # "true" here.
+    e_verifycert+=("$(jq -r 'if has("verify_cert") then .verify_cert else true end' <<<"$entry")")
   done
 
   # Fetch + process every category ONCE, before touching any site - not
@@ -150,7 +156,7 @@ _run_sync() {
     local out_file rc=0
     out_file="$CONTENT_DIR/$(printf '%03d' "$i").list"
     fetch_category_content "${e_category[$i]}" "${e_url[$i]}" "${e_preprocess[$i]}" "${e_jsonpath[$i]}" \
-      "$STATE_FILE" "$FORCE" "$out_file" "$RAW_DIR" || rc=$?
+      "$STATE_FILE" "$FORCE" "$out_file" "$RAW_DIR" "${e_verifycert[$i]}" || rc=$?
     case "$rc" in
       0)
         echo "  fetched and processed"

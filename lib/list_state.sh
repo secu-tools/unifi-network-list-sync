@@ -23,6 +23,8 @@
 
 _LIST_STATE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$_LIST_STATE_LIB_DIR/shell_compat.sh"
+# _list_state_fetch below needs _verify_cert_curl_opts/_verify_cert_is_off.
+source "$_LIST_STATE_LIB_DIR/unifi_api.sh"
 
 # Prints the state JSON object, or "{}" if there is none yet or it is
 # unreadable/corrupt (treated the same as "empty state", never fatal).
@@ -104,7 +106,7 @@ list_state_prune_orphans() {
   _list_state_write "$state_file" "$state"
 }
 
-# _list_state_fetch <url> <out_tmp> <headers_file> [extra curl args...]
+# _list_state_fetch <url> <out_tmp> <headers_file> <verify_cert> [extra curl args...]
 # Thin wrapper around the actual curl invocation, factored out on its own
 # so tests can stub it (same pattern tests/test_list_sync.sh already uses
 # for unifi_create_firewall_group/unifi_replace_firewall_group) instead of
@@ -114,13 +116,30 @@ list_state_prune_orphans() {
 #
 # Prints the HTTP status code on stdout (curl's own %{http_code}, which is
 # "000" if no response was received at all); returns curl's exit status.
-# curl hardening: redirects capped and restricted to http(s), 100 MB
-# download cap, 5 retries.
+# curl hardening: redirects capped and restricted to http(s) - and, for a
+# https:// url, further restricted to https:// only on redirect - 100 MB
+# download cap, 5 retries. verify_cert (true/false/"system"/a sha256// pin
+# - same grammar as a site's, see lib/validate.sh) controls certificate
+# verification the same way it does for the UniFi API; a [WARN] is printed
+# when it leaves verification off.
 _list_state_fetch() {
-  local url="$1" out_tmp="$2" headers_file="$3"; shift 3
+  local url="$1" out_tmp="$2" headers_file="$3" verify_cert="$4"; shift 4
+  local proto_redir
+  case "$url" in
+    https://*) proto_redir="=https" ;;
+    *)         proto_redir="=https,http" ;;
+  esac
+  _verify_cert_is_off "$verify_cert" && echo "[WARN] TLS verification is OFF for $url." >&2
+
+  local -a tls_opts=() extra
+  while IFS= read -r extra; do
+    tls_opts+=("$extra")
+  done < <(_verify_cert_curl_opts "$verify_cert")
+
   curl "$url" -o "$out_tmp" -D "$headers_file" -sfL \
     --connect-timeout 30 --max-time 180 --max-redirs 5 \
-    --proto-redir =https,http --max-filesize 104857600 --retry 5 \
+    --proto-redir "$proto_redir" --max-filesize 104857600 --retry 5 \
+    "${tls_opts[@]}" \
     -w '%{http_code}' "$@"
 }
 

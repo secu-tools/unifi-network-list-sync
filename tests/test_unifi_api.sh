@@ -18,6 +18,23 @@ teardown() {
   unset -f curl 2>/dev/null || true
 }
 
+# Regression test: jq's "//" treats a JSON `false` the same as null/
+# missing, so ".verify_cert // true" would have silently turned an
+# explicit "verify_cert": false back into "true" - this must read it
+# as false, observed via the curl flags it produces (-k for false,
+# nothing for true).
+test_site_vars_reads_an_explicit_false_verify_cert_correctly() {
+  local _host _api_key _site _verify_cert
+  _unifi_site_vars "$(_fake_site_json)"
+  assert_eq "false" "$_verify_cert"
+}
+
+test_site_vars_defaults_verify_cert_to_true_when_absent() {
+  local _host _api_key _site _verify_cert
+  _unifi_site_vars '{"host":"https://10.0.0.1","api_key":"k","unifi_site":"default"}'
+  assert_eq "true" "$_verify_cert"
+}
+
 test_create_firewall_group_detects_name_already_exists() {
   curl() { cat >/dev/null; echo '{"meta":{"rc":"error","msg":"api.err.NameAlreadyExists"},"data":[]}'; }
   local site output rc=0
@@ -284,6 +301,70 @@ test_parse_hostport_handles_a_bracketed_ipv6_host_without_a_port() {
   assert_eq "443" "$port"
 }
 
+test_parse_hostport_strips_a_trailing_path() {
+  # unifi_resolve_final_url's output (curl's %{url_effective}) always
+  # includes at least a trailing "/" - this must not end up as part of
+  # the hostname passed to openssl -connect/-servername.
+  local output host
+  output=$(_unifi_parse_hostport "https://example.com/")
+  host=$(sed -n '1p' <<<"$output")
+  assert_eq "example.com" "$host"
+}
+
+test_parse_hostport_strips_a_trailing_path_and_query() {
+  local output host port
+  output=$(_unifi_parse_hostport "https://192.168.1.1:8443/path?x=1")
+  host=$(sed -n '1p' <<<"$output")
+  port=$(sed -n '2p' <<<"$output")
+  assert_eq "192.168.1.1" "$host"
+  assert_eq "8443" "$port"
+}
+
+# --- _unifi_run_with_timeout ------------------------------------------------
+#
+# Every other test in this file stubs openssl entirely, so none of them
+# exercise this function's actual timing - which is exactly how a real
+# bash bug (a fast-finishing background job's completion getting missed
+# by `wait` when a second background job is also outstanding, blocking
+# for the full deadline regardless - see the comment on the function
+# itself) shipped undetected. These run a real command instead, and
+# assert on wall-clock time to catch it directly. Each wraps the call in
+# its own function invoked via $(...), matching how every real caller
+# here uses it (unifi_fetch_cert_pin, etc. are always themselves called
+# through a command substitution) - the bug only reproduces in that exact
+# shape.
+
+test_run_with_timeout_returns_promptly_for_a_fast_command() {
+  local out start end elapsed
+  out=$(mktemp)
+  _fast() { _unifi_run_with_timeout 5 "$out" sh -c 'echo hello'; }
+  start=$(date +%s)
+  _fast >/dev/null
+  end=$(date +%s)
+  elapsed=$(( end - start ))
+  assert_eq "hello" "$(cat "$out")"
+  if (( elapsed > 2 )); then
+    echo "    took ${elapsed}s for a command that finishes instantly (5s bound) - the fast path is blocking on the full timeout" >&2
+    return 1
+  fi
+  rm -f "$out"
+}
+
+test_run_with_timeout_bounds_a_command_that_never_completes() {
+  local out start end elapsed
+  out=$(mktemp)
+  _hang() { _unifi_run_with_timeout 2 "$out" sleep 30; }
+  start=$(date +%s)
+  _hang >/dev/null
+  end=$(date +%s)
+  elapsed=$(( end - start ))
+  if (( elapsed > 5 )); then
+    echo "    took ${elapsed}s against a 2s bound - not actually bounding a hung command" >&2
+    return 1
+  fi
+  rm -f "$out"
+}
+
 # --- _unifi_pin_matches_any (get_cert_pin.sh's already-configured check) --
 
 test_pin_matches_any_true_for_a_single_matching_pin() {
@@ -340,6 +421,36 @@ _fake_openssl_with_valid_cert() {
       # stage gets SIGPIPE writing into a reader that exited without
       # consuming anything, which turns into a real (if spurious) 141
       # failure for the whole pipeline.
+      dgst) cat >/dev/null; printf 'FAKE_DIGEST_BYTES' ;;
+      base64) cat >/dev/null; echo "tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=" ;;
+      verify) return 0 ;;
+      *) command openssl "$@" ;;
+    esac
+  }
+}
+
+# Same as above, but the certificate is expired/not-yet-valid - only
+# "verify" (what _unifi_cert_pem_is_valid_now shells out to) differs.
+_fake_openssl_with_expired_cert() {
+  _fake_openssl_with_valid_cert
+  openssl() {
+    case "$1" in
+      verify) return 1 ;;
+      s_client) echo "-----BEGIN CERTIFICATE-----FAKE-----END CERTIFICATE-----" ;;
+      x509)
+        if [[ "$*" == *-pubkey* ]]; then
+          echo "-----BEGIN PUBLIC KEY-----FAKEKEY-----END PUBLIC KEY-----"
+        elif [[ "$*" == *-subject* ]]; then
+          echo "subject=CN=controller.local"
+        elif [[ "$*" == *-issuer* ]]; then
+          echo "issuer=CN=controller.local"
+        elif [[ "$*" == *-enddate* ]]; then
+          echo "notAfter=Jan  1 00:00:00 2020 GMT"
+        else
+          cat
+        fi
+        ;;
+      pkey) cat ;;
       dgst) cat >/dev/null; printf 'FAKE_DIGEST_BYTES' ;;
       base64) cat >/dev/null; echo "tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=" ;;
       *) command openssl "$@" ;;
@@ -399,6 +510,84 @@ test_fetch_cert_details_prints_subject_issuer_expiry_and_pin() {
   assert_contains "$output" "issuer=CN=controller.local"
   assert_contains "$output" "notAfter=Jan  1 00:00:00 2099 GMT"
   assert_contains "$output" "pin=sha256//tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM="
+  assert_contains "$output" "valid=true"
+  # The fake s_client transcript has no "Verify return code" line, same
+  # as a self-signed cert's real transcript would - not system-trusted.
+  assert_contains "$output" "trusted=false"
+}
+
+test_fetch_cert_details_reports_trusted_true_when_the_system_verifies_it() {
+  openssl() {
+    case "$1" in
+      s_client) printf '%s\n%s\n' "-----BEGIN CERTIFICATE-----FAKE-----END CERTIFICATE-----" "Verify return code: 0 (ok)" ;;
+      x509)
+        if [[ "$*" == *-pubkey* ]]; then
+          echo "-----BEGIN PUBLIC KEY-----FAKEKEY-----END PUBLIC KEY-----"
+        elif [[ "$*" == *-subject* ]]; then
+          echo "subject=CN=controller.local"
+        elif [[ "$*" == *-issuer* ]]; then
+          echo "issuer=CN=controller.local"
+        elif [[ "$*" == *-enddate* ]]; then
+          echo "notAfter=Jan  1 00:00:00 2099 GMT"
+        else
+          cat
+        fi
+        ;;
+      pkey) cat ;;
+      dgst) cat >/dev/null; printf 'FAKE_DIGEST_BYTES' ;;
+      base64) cat >/dev/null; echo "tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=" ;;
+      verify) return 0 ;;
+      *) command openssl "$@" ;;
+    esac
+  }
+  local output rc=0
+  output=$(unifi_fetch_cert_details "https://10.0.0.1") || rc=$?
+  unset -f openssl
+  assert_status 0 "$rc"
+  assert_contains "$output" "trusted=true"
+}
+
+test_fetch_cert_details_opens_only_one_connection() {
+  # Regression test: this used to fetch the cert and check system trust
+  # as two separate connections (_unifi_fetch_live_cert_pem, then
+  # _unifi_cert_trusted_by_system) - twice the latency against a
+  # slow-to-answer controller for no reason, since both come from the
+  # same openssl s_client transcript.
+  local calls_file
+  calls_file=$(mktemp)
+  openssl() {
+    case "$1" in
+      s_client)
+        echo x >> "$calls_file"
+        printf '%s\n%s\n' "-----BEGIN CERTIFICATE-----FAKE-----END CERTIFICATE-----" "Verify return code: 0 (ok)"
+        ;;
+      x509)
+        if [[ "$*" == *-pubkey* ]]; then
+          echo "-----BEGIN PUBLIC KEY-----FAKEKEY-----END PUBLIC KEY-----"
+        else
+          cat
+        fi
+        ;;
+      pkey) cat ;;
+      dgst) cat >/dev/null; printf 'FAKE_DIGEST_BYTES' ;;
+      base64) cat >/dev/null; echo "tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=" ;;
+      verify) return 0 ;;
+      *) command openssl "$@" ;;
+    esac
+  }
+  unifi_fetch_cert_details "https://10.0.0.1" >/dev/null
+  unset -f openssl
+  assert_eq "1" "$(wc -l < "$calls_file" | tr -d '[:space:]')"
+  rm -f "$calls_file"
+}
+
+test_fetch_cert_details_reports_valid_false_for_an_expired_cert() {
+  _fake_openssl_with_expired_cert
+  local output rc=0
+  output=$(unifi_fetch_cert_details "https://10.0.0.1") || rc=$?
+  unset -f openssl
+  assert_status 0 "$rc"
+  assert_contains "$output" "valid=false"
 }
 
 test_fetch_cert_details_fails_cleanly_when_the_connection_never_completes() {
@@ -406,6 +595,152 @@ test_fetch_cert_details_fails_cleanly_when_the_connection_never_completes() {
   local output rc=0
   output=$(unifi_fetch_cert_details "https://10.0.0.1") || rc=$?
   unset -f openssl
+  assert_status 1 "$rc"
+  assert_empty "$output"
+}
+
+# --- _unifi_cert_pem_is_valid_now: real certs, no stubbing ---------------
+#
+# Generated fresh (fast - EC keys) so these exercise the actual date-
+# validation openssl performs, not a canned answer - this is the part
+# that must behave exactly like normal TLS verification would, just
+# reached through a different command (openssl verify) since curl's own
+# date checks are disabled by -k in pin mode.
+
+# _epoch_to_openssl_date <epoch-seconds>: prints it in the
+# "YYYYMMDDHHMMSSZ" form openssl req's -not_before/-not_after take.
+# GNU date first, BSD date (macOS) as fallback - same pattern as
+# lib/permissions.sh's _perm_mode.
+_epoch_to_openssl_date() {
+  local epoch="$1"
+  date -u -d "@$epoch" '+%Y%m%d%H%M%SZ' 2>/dev/null || date -u -r "$epoch" '+%Y%m%d%H%M%SZ'
+}
+
+# _gen_cert_with_offset_days <not_before_days_from_now> <not_after_days_from_now>
+# Prints a self-signed EC certificate's PEM with the given validity
+# window (either bound may be negative, for an already-past date).
+_gen_cert_with_offset_days() {
+  local nb_days="$1" na_days="$2" now nb na key cert
+  now=$(date -u +%s)
+  nb=$(_epoch_to_openssl_date $(( now + nb_days * 86400 )))
+  na=$(_epoch_to_openssl_date $(( now + na_days * 86400 )))
+  key=$(mktemp); cert=$(mktemp)
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -subj "/CN=test" -keyout "$key" -out "$cert" \
+    -not_before "$nb" -not_after "$na" >/dev/null 2>&1
+  cat "$cert"
+  rm -f "$key" "$cert"
+}
+
+test_cert_pem_is_valid_now_true_for_a_currently_valid_cert() {
+  local cert rc=0
+  cert=$(_gen_cert_with_offset_days -1 30)
+  _unifi_cert_pem_is_valid_now "$cert" || rc=$?
+  assert_status 0 "$rc"
+}
+
+test_cert_pem_is_valid_now_false_for_an_expired_cert() {
+  # Contract is "0 = valid, nonzero = invalid" - the if/else normalizes
+  # whatever specific nonzero code `openssl verify` happens to use (2,
+  # here) rather than asserting on that implementation detail.
+  local cert rc
+  cert=$(_gen_cert_with_offset_days -10 -1)
+  if _unifi_cert_pem_is_valid_now "$cert"; then rc=0; else rc=1; fi
+  assert_status 1 "$rc"
+}
+
+test_cert_pem_is_valid_now_false_for_a_not_yet_valid_cert() {
+  local cert rc
+  cert=$(_gen_cert_with_offset_days 10 20)
+  if _unifi_cert_pem_is_valid_now "$cert"; then rc=0; else rc=1; fi
+  assert_status 1 "$rc"
+}
+
+# --- _unifi_check_pin_cert_validity ---------------------------------------
+
+test_check_pin_cert_validity_passes_for_a_currently_valid_cert() {
+  local cert rc=0
+  cert=$(_gen_cert_with_offset_days -1 30)
+  _unifi_fetch_live_cert_pem() { printf '%s\n' "$cert"; }
+  local output
+  output=$(_unifi_check_pin_cert_validity "https://10.0.0.1" 2>&1) || rc=$?
+  unset -f _unifi_fetch_live_cert_pem
+  assert_status 0 "$rc"
+  assert_empty "$output"
+}
+
+test_check_pin_cert_validity_fails_for_an_expired_cert() {
+  local cert rc=0
+  cert=$(_gen_cert_with_offset_days -10 -1)
+  _unifi_fetch_live_cert_pem() { printf '%s\n' "$cert"; }
+  local output
+  output=$(_unifi_check_pin_cert_validity "https://10.0.0.1" 2>&1) || rc=$?
+  unset -f _unifi_fetch_live_cert_pem
+  assert_status 1 "$rc"
+  assert_contains "$output" "not currently valid"
+}
+
+test_check_pin_cert_validity_fails_for_a_not_yet_valid_cert() {
+  local cert rc=0
+  cert=$(_gen_cert_with_offset_days 10 20)
+  _unifi_fetch_live_cert_pem() { printf '%s\n' "$cert"; }
+  local output
+  output=$(_unifi_check_pin_cert_validity "https://10.0.0.1" 2>&1) || rc=$?
+  unset -f _unifi_fetch_live_cert_pem
+  assert_status 1 "$rc"
+  assert_contains "$output" "not currently valid"
+}
+
+test_check_pin_cert_validity_fails_when_the_cert_cannot_be_fetched() {
+  _unifi_fetch_live_cert_pem() { return 1; }
+  local output rc=0
+  output=$(_unifi_check_pin_cert_validity "https://10.0.0.1" 2>&1) || rc=$?
+  unset -f _unifi_fetch_live_cert_pem
+  assert_status 1 "$rc"
+  assert_contains "$output" "Could not fetch a certificate"
+}
+
+test_check_pin_cert_validity_fails_when_openssl_is_unavailable() {
+  # Pin mode's security guarantee depends on this check, unlike the
+  # best-effort pin lookups - so this must be a hard failure, not a
+  # silent skip.
+  local output rc=0
+  output=$(PATH="/nonexistent" _unifi_check_pin_cert_validity "https://10.0.0.1" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "openssl is required"
+}
+
+# --- unifi_resolve_final_url -----------------------------------------------
+
+test_resolve_final_url_prints_the_same_url_when_there_is_no_redirect() {
+  curl() { printf '0\nhttps://example.com/'; }
+  local output redirects url rc=0
+  output=$(unifi_resolve_final_url "https://example.com") || rc=$?
+  unset -f curl
+  assert_status 0 "$rc"
+  redirects=$(sed -n '1p' <<<"$output")
+  url=$(sed -n '2p' <<<"$output")
+  assert_eq "0" "$redirects"
+  assert_eq "https://example.com/" "$url"
+}
+
+test_resolve_final_url_reports_the_redirect_count_and_landing_url() {
+  curl() { printf '1\nhttps://www.example.com/'; }
+  local output redirects url rc=0
+  output=$(unifi_resolve_final_url "http://example.com") || rc=$?
+  unset -f curl
+  assert_status 0 "$rc"
+  redirects=$(sed -n '1p' <<<"$output")
+  url=$(sed -n '2p' <<<"$output")
+  assert_eq "1" "$redirects"
+  assert_eq "https://www.example.com/" "$url"
+}
+
+test_resolve_final_url_fails_when_the_request_cannot_be_completed() {
+  curl() { return 6; }
+  local output rc=0
+  output=$(unifi_resolve_final_url "https://no-such-host.invalid" 2>&1) || rc=$?
+  unset -f curl
   assert_status 1 "$rc"
   assert_empty "$output"
 }

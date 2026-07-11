@@ -196,6 +196,40 @@ test_accepts_a_missing_verify_cert() {
   assert_status 0 "$rc"
 }
 
+test_accepts_an_http_host_with_verify_cert_false() {
+  echo '{"name": "X", "host": "http://10.0.0.1", "api_key": "k", "verify_cert": false}' > "$TMP_DIR/site.json"
+  local rc=0
+  validate_site_json "$TMP_DIR/site.json" || rc=$?
+  assert_status 0 "$rc"
+}
+
+test_rejects_an_http_host_without_verify_cert_false() {
+  # verify_cert defaults to true (normal CA verification) when absent -
+  # nonsensical over plain http, so this must be caught, not silently
+  # accepted with a default that could never actually work.
+  echo '{"name": "X", "host": "http://10.0.0.1", "api_key": "k"}' > "$TMP_DIR/site.json"
+  local output rc=0
+  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "cannot verify cert with http"
+}
+
+test_rejects_an_http_host_with_verify_cert_true() {
+  echo '{"name": "X", "host": "http://10.0.0.1", "api_key": "k", "verify_cert": true}' > "$TMP_DIR/site.json"
+  local output rc=0
+  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "cannot verify cert with http"
+}
+
+test_rejects_an_http_host_with_a_sha256_pin_verify_cert() {
+  echo '{"name": "X", "host": "http://10.0.0.1", "api_key": "k", "verify_cert": "sha256//tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM="}' > "$TMP_DIR/site.json"
+  local output rc=0
+  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "cannot verify cert with http"
+}
+
 test_rejects_a_non_boolean_auto_expand_groups() {
   echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "auto_expand_groups": "false"}' > "$TMP_DIR/site.json"
   local output rc=0
@@ -478,6 +512,116 @@ test_rejects_a_url_containing_whitespace() {
   output=$(validate_lists_json "$TMP_DIR/lists.json" 2>&1) || rc=$?
   assert_status 1 "$rc"
   assert_contains "$output" "url must not contain"
+}
+
+# --- lists[].verify_cert ---------------------------------------------------
+
+test_accepts_a_list_entry_with_no_verify_cert() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x"}]}' > "$TMP_DIR/lists.json"
+  local rc=0
+  validate_lists_json "$TMP_DIR/lists.json" || rc=$?
+  assert_status 0 "$rc"
+}
+
+test_accepts_a_list_entry_with_verify_cert_true() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": true}]}' > "$TMP_DIR/lists.json"
+  local rc=0
+  validate_lists_json "$TMP_DIR/lists.json" || rc=$?
+  assert_status 0 "$rc"
+}
+
+test_accepts_a_list_entry_with_verify_cert_system() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": "system"}]}' > "$TMP_DIR/lists.json"
+  local rc=0
+  validate_lists_json "$TMP_DIR/lists.json" || rc=$?
+  assert_status 0 "$rc"
+}
+
+test_accepts_a_list_entry_with_a_sha256_pin_verify_cert() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": "sha256//tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM="}]}' > "$TMP_DIR/lists.json"
+  local rc=0
+  validate_lists_json "$TMP_DIR/lists.json" || rc=$?
+  assert_status 0 "$rc"
+}
+
+test_rejects_a_list_entry_with_a_malformed_verify_cert() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": "yes-please"}]}' > "$TMP_DIR/lists.json"
+  local output rc=0
+  output=$(validate_lists_json "$TMP_DIR/lists.json" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "verify_cert must be"
+}
+
+test_accepts_a_list_entry_using_http_with_verify_cert_false() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "http://internal.example.net/x", "verify_cert": false}]}' > "$TMP_DIR/lists.json"
+  local rc=0
+  validate_lists_json "$TMP_DIR/lists.json" || rc=$?
+  assert_status 0 "$rc"
+}
+
+test_rejects_a_list_entry_using_http_without_verify_cert_false() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "http://internal.example.net/x"}]}' > "$TMP_DIR/lists.json"
+  local output rc=0
+  output=$(validate_lists_json "$TMP_DIR/lists.json" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "cannot verify cert with http"
+}
+
+test_rejects_a_list_entry_using_http_with_verify_cert_true() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "http://internal.example.net/x", "verify_cert": true}]}' > "$TMP_DIR/lists.json"
+  local output rc=0
+  output=$(validate_lists_json "$TMP_DIR/lists.json" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "cannot verify cert with http"
+}
+
+# --- lists[] sharing a url must agree on verify_cert ------------------------
+#
+# A url shared by more than one category is fetched (and its verify_cert
+# applied) only once per run and reused for every other category with
+# that same url - two entries disagreeing here would silently apply
+# whichever fetches first to both.
+
+test_rejects_two_list_entries_sharing_a_url_with_different_verify_cert() {
+  echo '{"lists": [
+    {"category": "a", "display_name": "A", "name_template": "A", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": true},
+    {"category": "b", "display_name": "B", "name_template": "B", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": false}
+  ]}' > "$TMP_DIR/lists.json"
+  local output rc=0
+  output=$(validate_lists_json "$TMP_DIR/lists.json" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "must all use the same verify_cert"
+}
+
+test_accepts_two_list_entries_sharing_a_url_with_the_same_explicit_verify_cert() {
+  echo '{"lists": [
+    {"category": "a", "display_name": "A", "name_template": "A", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": "system"},
+    {"category": "b", "display_name": "B", "name_template": "B", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": "system"}
+  ]}' > "$TMP_DIR/lists.json"
+  local rc=0
+  validate_lists_json "$TMP_DIR/lists.json" || rc=$?
+  assert_status 0 "$rc"
+}
+
+test_accepts_two_list_entries_sharing_a_url_when_one_omits_verify_cert_and_the_other_is_true() {
+  # Absent defaults to true - not a disagreement.
+  echo '{"lists": [
+    {"category": "a", "display_name": "A", "name_template": "A", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x"},
+    {"category": "b", "display_name": "B", "name_template": "B", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": true}
+  ]}' > "$TMP_DIR/lists.json"
+  local rc=0
+  validate_lists_json "$TMP_DIR/lists.json" || rc=$?
+  assert_status 0 "$rc"
+}
+
+test_accepts_two_list_entries_with_different_urls_and_different_verify_cert() {
+  echo '{"lists": [
+    {"category": "a", "display_name": "A", "name_template": "A", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "verify_cert": true},
+    {"category": "b", "display_name": "B", "name_template": "B", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/y", "verify_cert": false}
+  ]}' > "$TMP_DIR/lists.json"
+  local rc=0
+  validate_lists_json "$TMP_DIR/lists.json" || rc=$?
+  assert_status 0 "$rc"
 }
 
 test_rejects_a_log_file_prefix_with_glob_characters() {
