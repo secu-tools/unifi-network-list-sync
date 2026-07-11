@@ -180,9 +180,12 @@ test_list_state_fetch_downloads_and_reports_status_code_for_a_file_url() {
 }
 
 test_list_state_fetch_warns_when_verify_cert_is_false() {
+  # Under $STATE_DIR (mktemp -d in setup(), rm -rf'd in teardown()) rather
+  # than bare mktemp calls, so these don't leak loose files into the
+  # system temp directory on every run.
   curl() { return 1; }
   local warnings
-  warnings=$(_list_state_fetch "https://example.com/list.txt" "$(mktemp)" "$(mktemp)" "false" 2>&1 >/dev/null) || true
+  warnings=$(_list_state_fetch "https://example.com/list.txt" "$STATE_DIR/out" "$STATE_DIR/headers" "false" 2>&1 >/dev/null) || true
   unset -f curl
   assert_contains "$warnings" "TLS verification is OFF"
 }
@@ -190,7 +193,7 @@ test_list_state_fetch_warns_when_verify_cert_is_false() {
 test_list_state_fetch_does_not_warn_when_verify_cert_is_true() {
   curl() { return 1; }
   local warnings
-  warnings=$(_list_state_fetch "https://example.com/list.txt" "$(mktemp)" "$(mktemp)" "true" 2>&1 >/dev/null) || true
+  warnings=$(_list_state_fetch "https://example.com/list.txt" "$STATE_DIR/out" "$STATE_DIR/headers" "true" 2>&1 >/dev/null) || true
   unset -f curl
   assert_not_contains "$warnings" "TLS verification is OFF"
 }
@@ -198,7 +201,7 @@ test_list_state_fetch_does_not_warn_when_verify_cert_is_true() {
 test_list_state_fetch_passes_k_to_curl_when_verify_cert_is_false() {
   local recorded="$STATE_DIR/curl_args.txt"
   curl() { { printf '%s\n' "$@"; echo "__END__"; } > "$recorded"; return 1; }
-  _list_state_fetch "https://example.com/list.txt" "$(mktemp)" "$(mktemp)" "false" >/dev/null 2>&1 || true
+  _list_state_fetch "https://example.com/list.txt" "$STATE_DIR/out" "$STATE_DIR/headers" "false" >/dev/null 2>&1 || true
   unset -f curl
   assert_contains "$(cat "$recorded")" $'\n-k\n'
 }

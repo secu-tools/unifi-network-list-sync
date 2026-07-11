@@ -607,29 +607,63 @@ test_fetch_cert_details_fails_cleanly_when_the_connection_never_completes() {
 # reached through a different command (openssl verify) since curl's own
 # date checks are disabled by -k in pin mode.
 
-# _epoch_to_openssl_date <epoch-seconds>: prints it in the
-# "YYYYMMDDHHMMSSZ" form openssl req's -not_before/-not_after take.
-# GNU date first, BSD date (macOS) as fallback - same pattern as
+# _epoch_to_ca_date <epoch-seconds>: prints it in the "YYMMDDHHMMSSZ"
+# form (2-digit year) openssl ca's -startdate/-enddate take. GNU date
+# first, BSD date (macOS) as fallback - same pattern as
 # lib/permissions.sh's _perm_mode.
-_epoch_to_openssl_date() {
+_epoch_to_ca_date() {
   local epoch="$1"
-  date -u -d "@$epoch" '+%Y%m%d%H%M%SZ' 2>/dev/null || date -u -r "$epoch" '+%Y%m%d%H%M%SZ'
+  date -u -d "@$epoch" '+%y%m%d%H%M%SZ' 2>/dev/null || date -u -r "$epoch" '+%y%m%d%H%M%SZ'
 }
 
 # _gen_cert_with_offset_days <not_before_days_from_now> <not_after_days_from_now>
 # Prints a self-signed EC certificate's PEM with the given validity
 # window (either bound may be negative, for an already-past date).
+#
+# Goes through `openssl ca -selfsign` (a CSR self-signed via a throwaway
+# one-cert CA database) rather than the simpler `openssl req -x509
+# -not_before/-not_after`: those two req flags do not exist before
+# OpenSSL 3.1 - Ubuntu 22.04's stock OpenSSL (3.0.2, still what a lot of
+# CI images ship) silently fails to generate anything with them, which
+# then made the *_false tests here pass for the wrong reason (a broken,
+# empty certificate is "invalid" same as a genuinely expired one - only
+# the *_true test actually caught it). `ca -startdate/-enddate` has been
+# there since long before either version.
 _gen_cert_with_offset_days() {
-  local nb_days="$1" na_days="$2" now nb na key cert
+  local nb_days="$1" na_days="$2" now nb na dir
   now=$(date -u +%s)
-  nb=$(_epoch_to_openssl_date $(( now + nb_days * 86400 )))
-  na=$(_epoch_to_openssl_date $(( now + na_days * 86400 )))
-  key=$(mktemp); cert=$(mktemp)
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-    -subj "/CN=test" -keyout "$key" -out "$cert" \
-    -not_before "$nb" -not_after "$na" >/dev/null 2>&1
-  cat "$cert"
-  rm -f "$key" "$cert"
+  nb=$(_epoch_to_ca_date $(( now + nb_days * 86400 )))
+  na=$(_epoch_to_ca_date $(( now + na_days * 86400 )))
+  dir=$(mktemp -d)
+  : > "$dir/index.txt"
+  echo 1000 > "$dir/serial"
+  # Only the fields openssl actually errors out without - -enddate is
+  # always given explicitly below, so default_days (etc.) are never
+  # consulted.
+  cat > "$dir/ca.cnf" <<EOF
+[ ca ]
+default_ca = CA_default
+[ CA_default ]
+database = $dir/index.txt
+serial = $dir/serial
+new_certs_dir = $dir
+default_md = sha256
+policy = policy_any
+[ policy_any ]
+commonName = supplied
+[ req ]
+distinguished_name = req_distinguished_name
+prompt = no
+[ req_distinguished_name ]
+CN = test
+EOF
+  openssl ecparam -name prime256v1 -genkey -noout -out "$dir/key.pem" 2>/dev/null
+  openssl req -new -key "$dir/key.pem" -out "$dir/csr.pem" -config "$dir/ca.cnf" 2>/dev/null
+  openssl ca -config "$dir/ca.cnf" -selfsign -in "$dir/csr.pem" -out "$dir/cert.pem" \
+    -keyfile "$dir/key.pem" -startdate "$nb" -enddate "$na" \
+    -batch -notext >/dev/null 2>&1
+  cat "$dir/cert.pem"
+  rm -rf "$dir"
 }
 
 test_cert_pem_is_valid_now_true_for_a_currently_valid_cert() {
