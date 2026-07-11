@@ -122,7 +122,7 @@ _run_sync() {
   # (site, entry) pair inside the site loop - with several sites, that
   # repeated jq parsing was pure duplicated work (8 jq calls per entry per
   # site, for values that never change between sites).
-  local -a e_display=() e_category=() e_template=() e_gtype=() e_min=() e_url=() e_preprocess=() e_jsonpath=()
+  local -a e_display=() e_category=() e_template=() e_gtype=() e_min=() e_url=() e_preprocess=() e_jsonpath=() e_autoexpand=()
   for (( i = 0; i < list_count; i++ )); do
     entry=$(jq -c ".[$i]" <<<"$lists_json")
     e_display+=("$(jq -r '.display_name' <<<"$entry")")
@@ -133,6 +133,7 @@ _run_sync() {
     e_url+=("$(jq -r '.url' <<<"$entry")")
     e_preprocess+=("$(jq -r '.preprocess // "cat"' <<<"$entry")")
     e_jsonpath+=("$(jq -r '.json_path // ""' <<<"$entry")")
+    e_autoexpand+=("$(jq -r 'if has("auto_expand_groups") then (.auto_expand_groups | tostring) else "false" end' <<<"$entry")")
   done
 
   # Fetch + process every category ONCE, before touching any site - not
@@ -187,7 +188,7 @@ _run_sync() {
     for (( i = 0; i < list_count; i++ )); do
       [[ "${e_outcome[$i]}" == "changed" ]] || continue
       echo "-- ${e_display[$i]} --"
-      sync_list_category "$site" "${e_category[$i]}" "${e_template[$i]}" "${e_gtype[$i]}" "${e_min[$i]}" "${e_file[$i]}" \
+      sync_list_category "$site" "${e_category[$i]}" "${e_template[$i]}" "${e_gtype[$i]}" "${e_min[$i]}" "${e_file[$i]}" "${e_autoexpand[$i]}" \
         || failures=$((failures + 1))
     done
   done < <(list_sites "$SITES_DIR")

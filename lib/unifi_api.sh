@@ -7,7 +7,7 @@
 # lib/config.sh's get_site/list_sites) as its first argument, and pulls
 # host / api_key / unifi_site / verify_cert out of it itself.
 #
-# "host" includes the scheme, e.g. "https://10.150.233.1". "unifi_site" is
+# "host" includes the scheme, e.g. "https://192.168.1.1". "unifi_site" is
 # the site name segment used in the URL path (usually "default"), not the
 # internal site UUID. "verify_cert" (true/false) controls whether curl
 # validates the controller's TLS certificate; most local controllers use a
@@ -98,7 +98,7 @@ unifi_list_devices() {
   _unifi_curl_opts "$_verify_cert"
   auth=$(_unifi_auth_file "$_api_key") || return 1
   curl "${_UNIFI_CURL_OPTS[@]}" -K "$auth" \
-    -X PUT "$_host/proxy/network/api/s/$_site/stat/device" \
+    -X GET "$_host/proxy/network/api/s/$_site/stat/device" \
     -H "Accept: application/json"
   rc=$?
   rm -f "$auth"

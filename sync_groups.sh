@@ -16,7 +16,7 @@
 # never wipes out whatever the site file already had registered.
 #
 # Usage: ./sync_groups.sh <site_name>
-#   site_name: "name" of a site from config/sites/*.json (e.g. "UDR7").
+#   site_name: "name" of a site from config/sites/*.json (e.g. "DreamMachine").
 #              Required - this only ever touches the one site you name,
 #              never every configured site, so a naming mismatch on one
 #              site can't silently change another.

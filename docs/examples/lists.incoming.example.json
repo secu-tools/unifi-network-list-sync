@@ -6,6 +6,7 @@
       "name_template": "Firehol Level 1-%d",
       "group_type": "address-group",
       "min_groups": 2,
+      "auto_expand_groups": false,
       "url": "https://iplists.firehol.org/files/firehol_level1.netset"
     },
     {
@@ -14,6 +15,7 @@
       "name_template": "Firehol Level 2-%d",
       "group_type": "address-group",
       "min_groups": 6,
+      "auto_expand_groups": false,
       "url": "https://iplists.firehol.org/files/firehol_level2.netset"
     },
     {
@@ -22,6 +24,7 @@
       "name_template": "Firehol Level 3-%d",
       "group_type": "address-group",
       "min_groups": 4,
+      "auto_expand_groups": false,
       "url": "https://iplists.firehol.org/files/firehol_level3.netset"
     },
     {
@@ -30,6 +33,7 @@
       "name_template": "Firehol Webserver",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://iplists.firehol.org/files/firehol_webserver.netset"
     },
     {
@@ -38,6 +42,7 @@
       "name_template": "GreenSnow %d",
       "group_type": "address-group",
       "min_groups": 3,
+      "auto_expand_groups": false,
       "url": "https://blocklist.greensnow.co/greensnow.txt"
     },
     {
@@ -46,6 +51,7 @@
       "name_template": "Binary Defense Artillery %d",
       "group_type": "address-group",
       "min_groups": 2,
+      "auto_expand_groups": false,
       "url": "https://www.binarydefense.com/banlist.txt"
     },
     {
@@ -54,6 +60,7 @@
       "name_template": "Blocklist.de All-%d",
       "group_type": "address-group",
       "min_groups": 5,
+      "auto_expand_groups": false,
       "url": "https://lists.blocklist.de/lists/all.txt"
     },
     {
@@ -62,6 +69,7 @@
       "name_template": "CINS Army-%d",
       "group_type": "address-group",
       "min_groups": 3,
+      "auto_expand_groups": false,
       "url": "https://cinsscore.com/list/ci-badguys.txt"
     },
     {
@@ -70,6 +78,7 @@
       "name_template": "DShield Top Attackers",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://feeds.dshield.org/block.txt",
       "preprocess": "cut -f1,3 | tr '\t' '/'"
     },
@@ -79,6 +88,7 @@
       "name_template": "IPsum Level 5-%d",
       "group_type": "address-group",
       "min_groups": 2,
+      "auto_expand_groups": false,
       "url": "https://raw.githubusercontent.com/stamparm/ipsum/master/levels/5.txt"
     },
     {
@@ -87,6 +97,7 @@
       "name_template": "Tor Exit Nodes",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://check.torproject.org/torbulkexitlist"
     },
     {
@@ -95,6 +106,7 @@
       "name_template": "Emerging Threats Compromised",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://rules.emergingthreats.net/blockrules/compromised-ips.txt"
     },
     {
@@ -103,6 +115,7 @@
       "name_template": "Spamhaus DROP",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://www.spamhaus.org/drop/drop.txt",
       "preprocess": "cut -d' ' -f1"
     },
@@ -112,6 +125,7 @@
       "name_template": "Spamhaus DROPv6",
       "group_type": "ipv6-address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://www.spamhaus.org/drop/dropv6.txt",
       "preprocess": "cut -d' ' -f1"
     },
@@ -121,6 +135,7 @@
       "name_template": "Team Cymru Bogons IPv4",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://www.team-cymru.org/Services/Bogons/fullbogons-ipv4.txt"
     },
     {
@@ -129,6 +144,7 @@
       "name_template": "Cloudflare IPv4",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://www.cloudflare.com/ips-v4"
     },
     {
@@ -137,6 +153,7 @@
       "name_template": "Cloudflare IPv6",
       "group_type": "ipv6-address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://www.cloudflare.com/ips-v6"
     },
     {
@@ -145,6 +162,7 @@
       "name_template": "AWS IPv4",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://ip-ranges.amazonaws.com/ip-ranges.json",
       "json_path": "prefixes.ip_prefix"
     },
@@ -154,6 +172,7 @@
       "name_template": "AWS IPv6",
       "group_type": "ipv6-address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://ip-ranges.amazonaws.com/ip-ranges.json",
       "json_path": "ipv6_prefixes.ipv6_prefix"
     },
@@ -163,6 +182,7 @@
       "name_template": "GCP IPv4",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://www.gstatic.com/ipranges/cloud.json",
       "json_path": "prefixes.ipv4Prefix"
     },
@@ -172,6 +192,7 @@
       "name_template": "GCP IPv6",
       "group_type": "ipv6-address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://www.gstatic.com/ipranges/cloud.json",
       "json_path": "prefixes.ipv6Prefix"
     }

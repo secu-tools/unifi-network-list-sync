@@ -100,6 +100,21 @@ test_site_group_max_members_reads_a_per_site_override() {
   assert_eq "250" "$output"
 }
 
+test_site_auto_expand_groups_defaults_to_false() {
+  local site output
+  site=$(get_site "$SITES_DIR" "Alpha")
+  output=$(site_auto_expand_groups "$site")
+  assert_eq "false" "$output"
+}
+
+test_site_auto_expand_groups_reads_a_per_site_override() {
+  echo '{"name": "Gamma", "host": "https://10.0.0.3", "api_key": "k", "auto_expand_groups": true, "groups": {}}' > "$SITES_DIR/gamma.json"
+  local site output
+  site=$(get_site "$SITES_DIR" "Gamma")
+  output=$(site_auto_expand_groups "$site")
+  assert_eq "true" "$output"
+}
+
 test_append_group_persists_to_the_sites_own_file() {
   local site
   site=$(get_site "$SITES_DIR" "Beta")

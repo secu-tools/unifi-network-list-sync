@@ -111,6 +111,21 @@ test_rejects_a_non_boolean_verify_cert() {
   assert_contains "$output" "verify_cert must be"
 }
 
+test_rejects_a_non_boolean_auto_expand_groups() {
+  echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "auto_expand_groups": "false"}' > "$TMP_DIR/site.json"
+  local output rc=0
+  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "auto_expand_groups must be"
+}
+
+test_accepts_a_boolean_auto_expand_groups() {
+  echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "auto_expand_groups": false}' > "$TMP_DIR/site.json"
+  local rc=0
+  validate_site_json "$TMP_DIR/site.json" || rc=$?
+  assert_status 0 "$rc"
+}
+
 test_rejects_a_non_positive_group_max_members() {
   echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "group_max_members": 0}' > "$TMP_DIR/site.json"
   local output rc=0
@@ -355,6 +370,21 @@ test_rejects_an_oversized_min_groups() {
   output=$(validate_lists_json "$TMP_DIR/lists.json" 2>&1) || rc=$?
   assert_status 1 "$rc"
   assert_contains "$output" "min_groups must be 64 or less"
+}
+
+test_rejects_a_list_entry_with_a_non_boolean_auto_expand_groups() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "auto_expand_groups": "no"}]}' > "$TMP_DIR/lists.json"
+  local output rc=0
+  output=$(validate_lists_json "$TMP_DIR/lists.json" 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "auto_expand_groups must be"
+}
+
+test_accepts_a_list_entry_with_a_boolean_auto_expand_groups() {
+  echo '{"lists": [{"category": "x", "display_name": "X", "name_template": "X", "group_type": "address-group", "min_groups": 1, "url": "https://example.com/x", "auto_expand_groups": false}]}' > "$TMP_DIR/lists.json"
+  local rc=0
+  validate_lists_json "$TMP_DIR/lists.json" || rc=$?
+  assert_status 0 "$rc"
 }
 
 test_rejects_a_url_containing_whitespace() {

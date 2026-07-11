@@ -85,6 +85,14 @@ test_group_name_from_template_appends_number_for_later_groups() {
   assert_eq "Cloudflare IPv4 2" "$output"
 }
 
+test_group_name_from_template_handles_a_template_starting_with_a_dash() {
+  # "-" is in name_template's allowed character set (see validate.sh), so a
+  # template beginning with one must not be mistaken for a printf option.
+  local output
+  output=$(_group_name_from_template "-Blocked %d" 2)
+  assert_eq "-Blocked 2" "$output"
+}
+
 test_fetch_list_downloads_normalizes_and_warns_on_unparsable_lines() {
   local out warnings
   out="$TMP_DIR/out.txt"
@@ -828,6 +836,136 @@ EOF
   assert_eq "2" "$(jq '.groups.testcat | length' "$SITE_FILE")"
   grep -q "^gid-a|Test Cat-1|address-group|3$" "$CALLS_LOG"
   grep -q "^gid-b|Test Cat-2|address-group|0$" "$CALLS_LOG"
+}
+
+test_sync_list_category_initial_creation_ignores_auto_expand_groups_setting() {
+  # A category's very first sync must create however many groups its
+  # starting content needs, even with auto_expand_groups false everywhere
+  # (its default) - the setting only ever caps *later* growth past groups
+  # that already exist (see effective_auto_expand_groups's doc comment).
+  cat > "$SITE_FILE" <<'EOF'
+{"name": "Test Site", "host": "https://10.0.0.1", "api_key": "k", "group_max_members": 2, "auto_expand_groups": false, "groups": {}}
+EOF
+  local processed="$TMP_DIR/processed.list"
+  printf '192.0.2.1\n192.0.2.2\n192.0.2.3\n192.0.2.4\n192.0.2.5\n' > "$processed"
+  local site
+  site=$(_site_json)
+  sync_list_category "$site" testcat "Test Cat-%d" address-group 1 "$processed" >/dev/null 2>&1
+
+  assert_eq "3" "$(jq '.groups.testcat | length' "$SITE_FILE")"
+  assert_eq "5" "$(awk -F'|' '{sum+=$4} END{print sum}' "$CALLS_LOG")"
+}
+
+test_sync_list_category_caps_growth_and_drops_overflow_by_default() {
+  # Neither the site nor the list entry sets auto_expand_groups - both
+  # default to false, so this is the out-of-the-box behavior: no new group,
+  # overflow dropped.
+  cat > "$SITE_FILE" <<'EOF'
+{"name": "Test Site", "host": "https://10.0.0.1", "api_key": "k", "group_max_members": 2, "groups": {"testcat": [
+  {"group_id": "gid-a", "group_name": "Test Cat-1", "group_type": "address-group"},
+  {"group_id": "gid-b", "group_name": "Test Cat-2", "group_type": "address-group"}
+]}}
+EOF
+  local processed="$TMP_DIR/processed.list"
+  printf '192.0.2.1\n192.0.2.2\n192.0.2.3\n192.0.2.4\n192.0.2.5\n192.0.2.6\n' > "$processed"
+  local site output rc=0
+  site=$(_site_json)
+  output=$(sync_list_category "$site" testcat "Test Cat-%d" address-group 1 "$processed" 2>&1) || rc=$?
+
+  assert_status 0 "$rc"
+  assert_contains "$output" "[WARN]"
+  assert_contains "$output" "dropping 2 entries"
+  # Still exactly the 2 pre-existing groups - no third group created.
+  assert_eq "2" "$(jq '.groups.testcat | length' "$SITE_FILE")"
+  assert_eq "4" "$(awk -F'|' '{sum+=$4} END{print sum}' "$CALLS_LOG")"
+  grep -q "^gid-a|Test Cat-1|address-group|2$" "$CALLS_LOG"
+  grep -q "^gid-b|Test Cat-2|address-group|2$" "$CALLS_LOG"
+}
+
+test_sync_list_category_expands_only_when_site_and_list_are_both_true() {
+  cat > "$SITE_FILE" <<'EOF'
+{"name": "Test Site", "host": "https://10.0.0.1", "api_key": "k", "group_max_members": 2, "auto_expand_groups": true, "groups": {"testcat": [
+  {"group_id": "gid-a", "group_name": "Test Cat-1", "group_type": "address-group"},
+  {"group_id": "gid-b", "group_name": "Test Cat-2", "group_type": "address-group"}
+]}}
+EOF
+  local processed="$TMP_DIR/processed.list"
+  printf '192.0.2.1\n192.0.2.2\n192.0.2.3\n192.0.2.4\n192.0.2.5\n192.0.2.6\n' > "$processed"
+  local site
+  site=$(_site_json)
+  sync_list_category "$site" testcat "Test Cat-%d" address-group 1 "$processed" "true" >/dev/null 2>&1
+
+  assert_eq "3" "$(jq '.groups.testcat | length' "$SITE_FILE")"
+  assert_eq "6" "$(awk -F'|' '{sum+=$4} END{print sum}' "$CALLS_LOG")"
+}
+
+test_sync_list_category_stays_capped_when_only_site_is_true() {
+  # Site opts in, but this category's own list entry doesn't (defaults to
+  # false) - the AND means it still stays capped, unlike an "override" rule
+  # where the site's true would have been enough on its own.
+  cat > "$SITE_FILE" <<'EOF'
+{"name": "Test Site", "host": "https://10.0.0.1", "api_key": "k", "group_max_members": 2, "auto_expand_groups": true, "groups": {"testcat": [
+  {"group_id": "gid-a", "group_name": "Test Cat-1", "group_type": "address-group"},
+  {"group_id": "gid-b", "group_name": "Test Cat-2", "group_type": "address-group"}
+]}}
+EOF
+  local processed="$TMP_DIR/processed.list"
+  printf '192.0.2.1\n192.0.2.2\n192.0.2.3\n192.0.2.4\n192.0.2.5\n192.0.2.6\n' > "$processed"
+  local site output rc=0
+  site=$(_site_json)
+  output=$(sync_list_category "$site" testcat "Test Cat-%d" address-group 1 "$processed" 2>&1) || rc=$?
+
+  assert_status 0 "$rc"
+  assert_contains "$output" "dropping 2 entries"
+  assert_eq "2" "$(jq '.groups.testcat | length' "$SITE_FILE")"
+  assert_eq "4" "$(awk -F'|' '{sum+=$4} END{print sum}' "$CALLS_LOG")"
+}
+
+test_sync_list_category_stays_capped_when_only_list_is_true() {
+  # This category opts in, but the site itself doesn't (defaults to false)
+  # - same AND, same result: still capped.
+  cat > "$SITE_FILE" <<'EOF'
+{"name": "Test Site", "host": "https://10.0.0.1", "api_key": "k", "group_max_members": 2, "groups": {"testcat": [
+  {"group_id": "gid-a", "group_name": "Test Cat-1", "group_type": "address-group"},
+  {"group_id": "gid-b", "group_name": "Test Cat-2", "group_type": "address-group"}
+]}}
+EOF
+  local processed="$TMP_DIR/processed.list"
+  printf '192.0.2.1\n192.0.2.2\n192.0.2.3\n192.0.2.4\n192.0.2.5\n192.0.2.6\n' > "$processed"
+  local site output rc=0
+  site=$(_site_json)
+  output=$(sync_list_category "$site" testcat "Test Cat-%d" address-group 1 "$processed" "true" 2>&1) || rc=$?
+
+  assert_status 0 "$rc"
+  assert_contains "$output" "dropping 2 entries"
+  assert_eq "2" "$(jq '.groups.testcat | length' "$SITE_FILE")"
+  assert_eq "4" "$(awk -F'|' '{sum+=$4} END{print sum}' "$CALLS_LOG")"
+}
+
+test_effective_auto_expand_groups_requires_both_site_and_list_true() {
+  cat > "$SITE_FILE" <<'EOF'
+{"name": "Test Site", "host": "https://10.0.0.1", "api_key": "k", "auto_expand_groups": true, "groups": {}}
+EOF
+  local site
+  site=$(_site_json)
+  assert_eq "true" "$(effective_auto_expand_groups "$site" "true")"
+  assert_eq "false" "$(effective_auto_expand_groups "$site" "false")"
+  assert_eq "false" "$(effective_auto_expand_groups "$site" "")"
+}
+
+test_effective_auto_expand_groups_false_when_site_is_false_even_if_list_is_true() {
+  cat > "$SITE_FILE" <<'EOF'
+{"name": "Test Site", "host": "https://10.0.0.1", "api_key": "k", "auto_expand_groups": false, "groups": {}}
+EOF
+  local site
+  site=$(_site_json)
+  assert_eq "false" "$(effective_auto_expand_groups "$site" "true")"
+}
+
+test_effective_auto_expand_groups_defaults_to_false_when_neither_is_set() {
+  local site
+  site=$(_site_json)
+  assert_eq "false" "$(effective_auto_expand_groups "$site" "")"
 }
 
 test_sync_list_category_leaves_chunk_files_read_only() {

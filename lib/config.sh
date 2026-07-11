@@ -120,6 +120,23 @@ site_group_max_members() {
   jq -r '.group_max_members // 5000' <<<"$site_json"
 }
 
+# Returns this site's policy (true/false) for letting a category grow past
+# the firewall groups it already has (defaults to false - "not allowed" -
+# when absent). A category only ever actually expands when this AND its own
+# "auto_expand_groups" in config/lists.json are both true (see
+# effective_auto_expand_groups in lib/list_sync.sh) - a deliberate double
+# opt-in, chosen for predictability over either side overriding the other.
+# Never affects the initial set of groups a brand new category is
+# provisioned with - see sync_list_category.
+site_auto_expand_groups() {
+  local site_json="$1"
+  # Not ".auto_expand_groups // false": jq's "//" falls through to the
+  # right-hand side for a JSON `false` too, same as null/missing - though
+  # with a "false" default that happens to still print "false" either way,
+  # has() is used anyway so this keeps working if the default ever changes.
+  jq -r 'if has("auto_expand_groups") then .auto_expand_groups else false end' <<<"$site_json"
+}
+
 # Runs a jq filter (remaining args) against the site's own file and
 # atomically writes the result back. Cleans up the temp file on failure
 # (e.g. a bad filter) instead of leaving it behind.

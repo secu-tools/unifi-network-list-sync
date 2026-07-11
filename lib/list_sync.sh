@@ -246,7 +246,7 @@ _category_resolve_raw() {
 
   # "http_code"/"fetch_rc" rather than "status": "status" is a read-only
   # special in zsh. The ${arr[@]+...} spelling expands to nothing when the
-  # array is empty - bash before 4.4 (this project's minimum is 4.0) treats
+  # array is empty - bash before 4.4 treats
   # a plain "${arr[@]}" of an empty array as an unbound-variable error under
   # set -u.
   local -a cond_args=()
@@ -400,7 +400,9 @@ _parse_sync_args() {
 _group_name_from_template() {
   local name_template="$1" n="$2"
   if [[ "$name_template" == *%d* || "$name_template" == *%s* ]]; then
-    printf "${name_template}\n" "$n"
+    # "--" so a template that begins with "-" (allowed by validation) is
+    # never mistaken for a printf option.
+    printf -- "${name_template}\n" "$n"
   elif (( n > 1 )); then
     echo "$name_template $n"
   else
@@ -428,15 +430,47 @@ ensure_min_groups() {
   done
 }
 
+# effective_auto_expand_groups <site_json> <list_auto_expand>
+# Resolves whether this category is allowed to grow past its existing
+# groups: both the site's own "auto_expand_groups" (see
+# site_auto_expand_groups, default false) AND this category's own
+# "auto_expand_groups" from config/lists.json (list_auto_expand - "true" or
+# "false"/"", default false when the category doesn't set one) must be
+# true. Deliberately an AND rather than one overriding the other - growth
+# being enabled can then never depend on missing just one of the two
+# flags, which is what makes it predictable. Prints "true" or "false".
+effective_auto_expand_groups() {
+  local site_json="$1" list_auto_expand="$2"
+  if [[ "$(site_auto_expand_groups "$site_json")" == "true" && "$list_auto_expand" == "true" ]]; then
+    echo "true"
+  else
+    echo "false"
+  fi
+}
+
 # sync_list_category <site_json> <category> <name_template> <group_type> \
-#                     <min_groups> <processed_file>
+#                     <min_groups> <processed_file> [list_auto_expand]
 # Chunks the already-fetched-and-normalized processed_file (see
 # fetch_category_content above - this no longer fetches anything itself)
 # and pushes each chunk into this site's firewall groups for category,
 # creating/emptying groups as needed.
+#
+# Growing past min_groups to fit however many chunks the source currently
+# needs requires the site's own "auto_expand_groups" AND this category's
+# own "auto_expand_groups" from config/lists.json to both be true (see
+# effective_auto_expand_groups/site_auto_expand_groups - both default to
+# false, so growth is opt-in on both ends). Once a category already has at
+# least one group registered, anything less than that caps this run at
+# whatever group count already exists (never below min_groups) instead of
+# creating more, and any entries past that capacity are dropped (with a
+# [WARN] naming the count) rather than pushed anywhere. This never applies
+# to a category's very first sync (no groups registered yet) - the initial
+# min_groups/num_parts provisioning always happens regardless of this
+# setting.
 sync_list_category() {
   local site_json="$1" category="$2" name_template="$3"
   local group_type="$4" min_groups="$5" processed_file="$6"
+  local list_auto_expand="${7:-}"
 
   local group_max_members
   group_max_members=$(site_group_max_members "$site_json")
@@ -460,8 +494,37 @@ sync_list_category() {
     return 1
   fi
 
+  local existing_count
+  existing_count=$(get_category_groups "$site_json" "$category" | jq 'length')
+
+  local raw_num_parts=$(( (total_lines + group_max_members - 1) / group_max_members ))
+  local raw_target=$min_groups
+  (( raw_num_parts > raw_target )) && raw_target=$raw_num_parts
+
   local workdir
   workdir=$(mktemp -d)
+
+  local target=$raw_target
+  if (( existing_count > 0 )); then
+    local effective_auto_expand
+    effective_auto_expand=$(effective_auto_expand_groups "$site_json" "$list_auto_expand")
+    if [[ "$effective_auto_expand" != "true" ]]; then
+      local capped_target=$min_groups
+      (( existing_count > capped_target )) && capped_target=$existing_count
+      if (( raw_target > capped_target )); then
+        local max_lines=$(( capped_target * group_max_members ))
+        if (( max_lines < total_lines )); then
+          echo "[WARN] '$category' needs more than its existing $existing_count group(s) to fit ($raw_num_parts needed) but auto-expansion is disabled for it (needs auto_expand_groups: true at both the site and list level); dropping $(( total_lines - max_lines )) entries beyond the existing capacity ($max_lines)." >&2
+          local truncated="$workdir/capped.list"
+          head -n "$max_lines" "$processed_file" > "$truncated"
+          processed_file="$truncated"
+          total_lines=$max_lines
+        fi
+        target=$capped_target
+      fi
+    fi
+  fi
+
   local parts=()
   # Chunk via awk rather than `split`: GNU split's -d/--additional-suffix
   # flags (needed for the zero-padded chunk_0000.part naming the loop
@@ -477,9 +540,6 @@ sync_list_category() {
     [[ -f "$p" ]] && { chmod 444 "$p" 2>/dev/null || true; }
   done
   local num_parts=${#parts[@]}
-
-  local target=$min_groups
-  (( num_parts > target )) && target=$num_parts
 
   if ! ensure_min_groups "$site_json" "$category" "$name_template" "$group_type" "$target"; then
     echo "[ERROR] Could not provision enough groups for $category, aborting this list." >&2

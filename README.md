@@ -93,7 +93,34 @@ needed.
 
 ## Setup
 
-1. Create an API key in the UniFi Network application: open the
+1. Get the code - clone the repository. A shallow clone (`--depth 1`) is
+   recommended: it fetches only the latest snapshot instead of the full
+   history, which keeps the download small.
+   ```
+   git clone --depth 1 https://github.com/secu-tools/unifi-network-list-sync.git
+   cd unifi-network-list-sync
+   ```
+   This clones the default branch (`main`). To use a different branch
+   instead, list the available ones first:
+   ```
+   git ls-remote --heads https://github.com/secu-tools/unifi-network-list-sync.git
+   ```
+   then add `--branch <name>` to the clone command above to grab that specific branch.
+
+   > [!TIP]
+   > To upgrade later without turning the shallow clone into a full one,
+   > from inside the repo directory:
+   > ```
+   > git fetch --depth 1 origin main
+   > git checkout main
+   > git reset --hard origin/main
+   > ```
+   > This discards any local edits to the scripts themselves, but never
+   > touches `config/` - it is git-ignored (see
+   > [Configuration](#configuration)), so your sites/lists/state are
+   > untouched by an upgrade.
+
+2. Create an API key in the UniFi Network application: open the
    Integrations panel (plug icon, bottom of the left sidebar), click
    "Create New API Key", and copy it immediately - it is only shown once.
    This is a local controller key; a Ubiquiti/UI.com cloud login will not
@@ -101,22 +128,22 @@ needed.
 
    ![Where to find Integrations and create a new API key in the UniFi Network application](docs/images/unifi-api-key-setup.jpg)
 
-2. Copy the site template and fill in `name`, `host`, and `api_key`
+3. Copy the site template and fill in `name`, `host`, and `api_key`
    (see [Configuration](#configuration)):
    ```
    cp docs/examples/site.example.json config/sites/my-site.json
    ```
-3. Pick the list registry that matches your use case (see
+4. Pick the list registry that matches your use case (see
    [Lists](#lists-configlistsjson)) and copy it:
    ```
    cp docs/examples/lists.outgoing.example.json config/lists.json
    ```
-4. Check the config: `./validate_config.sh`
-5. Check connectivity: `./get_firewall_groups.sh my-site` should print
+5. Check the config: `./validate_config.sh`
+6. Check connectivity: `./get_firewall_groups.sh my-site` should print
    your controller's current firewall groups as JSON.
-6. Run it: `./sync_lists.sh` (or `./sync_lists.sh my-site` for one site).
+7. Run it: `./sync_lists.sh` (or `./sync_lists.sh my-site` for one site).
    Groups appear under Settings -> Firewall & Security -> Firewall Groups.
-7. Schedule it (see [Scheduling](#scheduling)), then create the firewall
+8. Schedule it (see [Scheduling](#scheduling)), then create the firewall
    rules that use these groups.
 
 > [!TIP]
@@ -141,12 +168,20 @@ One file per UniFi site/controller, copied from
 - `name` - a label you choose; unique across your site files, and what you
   pass on the command line.
 - `host` - controller base URL including scheme, e.g. `https://192.168.1.1`.
-- `api_key` - the API key from Setup step 1.
+- `api_key` - the API key from Setup step 2.
 - `verify_cert` - `true` to validate the controller's TLS certificate.
   Defaults to `false` (most local controllers are self-signed).
 - `group_max_members` - max members per firewall group, default `5000`.
   Lowering it is safe; raising it is not recommended - UniFi gateways can
   become slow or unstable with much larger groups.
+- `auto_expand_groups` - optional, default `false`. Lets a category create
+  new groups once its source outgrows the ones it already has. Requires
+  **both** this and that category's own `auto_expand_groups` in
+  `config/lists.json` to be `true` (see
+  [Lists](#lists-configlistsjson)) - one flag alone does nothing. When
+  either is `false`, overflow entries are dropped instead (`[WARN]` logs
+  the count). Doesn't affect a category's first sync - its initial
+  `min_groups` is always created.
 
 > [!WARNING]
 > Do not hand-edit the `groups` field or the `unifi_site` field. Both are
@@ -204,13 +239,19 @@ Each entry:
 - `name_template` - the UniFi group name; `%d` numbers multiple groups
   (e.g. `"Firehol Level 1-%d"` -> `"Firehol Level 1-1"`, `"-2"`, ...). A
   template with no `%d` (e.g. `"Firehol Webserver"`) is used as-is for the
-  first group; if the list ever grows past one group's worth of entries,
-  the overflow automatically gets its own group named `"Firehol Webserver
-  2"`, `"Firehol Webserver 3"`, etc. - nothing is ever silently dropped or
-  crammed into an oversized group, no config change needed.
+  first group; if this category's `min_groups` (below) is more than one, or
+  its starting content already needs more than one group, the overflow
+  automatically gets its own group named `"Firehol Webserver 2"`,
+  `"Firehol Webserver 3"`, etc. right from that first sync. If the list
+  grows further **after** that, whether the overflow gets yet another new
+  group or is dropped instead depends on `auto_expand_groups` (below).
 - `group_type` - `"address-group"` (IPv4) or `"ipv6-address-group"` (IPv6).
 - `min_groups` - always keep at least this many groups registered, even if
   the list currently fits in fewer.
+- `auto_expand_groups` - optional, default `false`. This category's half of
+  the double opt-in from [Sites](#sites-configsitesjson) - also needs the
+  site's own `auto_expand_groups` set to `true` for this category to grow
+  past its existing groups.
 - `url` - http(s) URL to download the list from.
 - `preprocess` - optional text filter for plain-text feeds, e.g.
   `cut -d' ' -f1` to keep the first field. Not a free-form shell command:
@@ -369,10 +410,23 @@ just a more compact representation that keeps the gateway fast.
 </details>
 
 <details>
+<summary>A run says entries were dropped for a category</summary>
+
+That category's source now needs more groups than it already has, and
+`auto_expand_groups` isn't `true` at both the site level and that
+category's own entry in `config/lists.json` (it defaults to `false` at
+both, so this is the out-of-the-box behavior - see
+[Configuration](#configuration)). Rather than create more groups, the run
+keeps whichever entries already fit in the existing groups and drops the
+rest, logging how many. Set `auto_expand_groups: true` in **both** places
+to let it grow instead, then re-run.
+</details>
+
+<details>
 <summary>My Ubiquiti account login does not work as api_key</summary>
 
 The `api_key` is a **local controller API key** created in the UniFi
-Network application's Integrations panel (see Setup step 1). Ubiquiti
+Network application's Integrations panel (see Setup step 2). Ubiquiti
 cloud (UI.com / SSO) credentials are a different thing and will not work.
 </details>
 

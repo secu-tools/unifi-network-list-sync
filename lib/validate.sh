@@ -124,6 +124,7 @@ validate_site_json() {
        elif (.api_key | test("[\"\\\\[:space:][:cntrl:]]")) then "api_key must not contain whitespace, quotes, backslashes, or control characters"
        else empty end),
       (if has("verify_cert") and (.verify_cert | type != "boolean") then "verify_cert must be true or false" else empty end),
+      (if has("auto_expand_groups") and (.auto_expand_groups | type != "boolean") then "auto_expand_groups must be true or false" else empty end),
       (if has("unifi_site") and (.unifi_site | type != "string" or length == 0) then "unifi_site must be a non-empty string when present"
        elif has("unifi_site") and (.unifi_site | test("^[A-Za-z0-9_-]+$") | not) then "unifi_site may only contain letters, digits, hyphens, and underscores"
        else empty end),
@@ -276,7 +277,8 @@ validate_lists_json() {
             elif ($v | test("^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$") | not) then "lists[\($i)].json_path must be dot-separated JSON field names (letters, digits, _ and - only, e.g. \"prefixes.ip_prefix\")"
             else empty end)
          else empty end),
-        (if ($e | has("json_path")) and ($e | has("preprocess")) then "lists[\($i)] must not set both json_path and preprocess" else empty end)
+        (if ($e | has("json_path")) and ($e | has("preprocess")) then "lists[\($i)] must not set both json_path and preprocess" else empty end),
+        (if ($e | has("auto_expand_groups")) and ($e.auto_expand_groups | type != "boolean") then "lists[\($i)].auto_expand_groups must be true or false" else empty end)
       ] | .[]
     ' "$file" 2>&1)
     [[ -n "$entry_problems" ]] && all_problems="$all_problems$entry_problems"$'\n'

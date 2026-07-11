@@ -6,6 +6,7 @@
       "name_template": "Phishing Database %d",
       "group_type": "address-group",
       "min_groups": 4,
+      "auto_expand_groups": false,
       "url": "https://phish.co.za/latest/phishing-IPs-ACTIVE.txt"
     },
     {
@@ -14,6 +15,7 @@
       "name_template": "Feodo Tracker",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://feodotracker.abuse.ch/downloads/ipblocklist.txt"
     },
     {
@@ -22,6 +24,7 @@
       "name_template": "Firehol Level 1-%d",
       "group_type": "address-group",
       "min_groups": 2,
+      "auto_expand_groups": false,
       "url": "https://iplists.firehol.org/files/firehol_level1.netset"
     },
     {
@@ -30,6 +33,7 @@
       "name_template": "Firehol Webclient",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://iplists.firehol.org/files/firehol_webclient.netset"
     },
     {
@@ -38,6 +42,7 @@
       "name_template": "Spamhaus DROP",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://www.spamhaus.org/drop/drop.txt",
       "preprocess": "cut -d' ' -f1"
     },
@@ -47,6 +52,7 @@
       "name_template": "Spamhaus Dropv6",
       "group_type": "ipv6-address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://www.spamhaus.org/drop/dropv6.txt",
       "preprocess": "cut -d' ' -f1"
     },
@@ -56,6 +62,7 @@
       "name_template": "Emerging Threats Compromised",
       "group_type": "address-group",
       "min_groups": 1,
+      "auto_expand_groups": false,
       "url": "https://rules.emergingthreats.net/blockrules/compromised-ips.txt"
     },
     {
@@ -64,6 +71,7 @@
       "name_template": "IPsum Level 5-%d",
       "group_type": "address-group",
       "min_groups": 2,
+      "auto_expand_groups": false,
       "url": "https://raw.githubusercontent.com/stamparm/ipsum/master/levels/5.txt"
     }
   ]
