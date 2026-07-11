@@ -135,21 +135,26 @@ _extract_and_normalize() {
 # list fetched once (and is what most of this file's own tests exercise
 # the extraction rules through).
 #
-# curl hardening: redirects are capped and restricted to http(s), the
-# download size is capped at 100 MB (the largest real-world blocklists are
-# a few MB), and transient failures are retried twice before giving up.
+# curl hardening: no -k, so https:// feeds are always cert-verified.
+# Redirects are capped, and an https:// feed can't be redirected down to
+# plaintext http. Download size is capped at 100 MB, retries 5 times.
 fetch_list() {
   local url="$1" out="$2" preprocess="${3:-cat}" json_path="${4:-}"
-  local raw
+  local raw proto_redir
 
   if ! _validate_extraction_spec "$url" "$preprocess" "$json_path"; then
     return 1
   fi
 
+  case "$url" in
+    https://*) proto_redir="=https" ;;
+    *)         proto_redir="=https,http" ;;
+  esac
+
   raw=$(mktemp)
   if ! curl "$url" -o "$raw" -sfL --connect-timeout 30 --max-time 180 \
-       --max-redirs 5 --proto-redir =https,http --max-filesize 104857600 \
-       --retry 2; then
+       --max-redirs 5 --proto-redir "$proto_redir" --max-filesize 104857600 \
+       --retry 5; then
     echo "[WARN] Unable to get list from: $url" >&2
     rm -f "$raw"
     return 1
@@ -560,7 +565,7 @@ sync_list_category() {
   groups_json=$(get_category_groups "$site_json" "$category")
   group_count=$(jq 'length' <<<"$groups_json")
 
-  local i gid gname gtype part_file member_count
+  local i gid gname gtype part_file member_count push_failures=0
   for (( i = 0; i < group_count; i++ )); do
     gid=$(jq -r ".[$i].group_id" <<<"$groups_json")
     gname=$(jq -r ".[$i].group_name" <<<"$groups_json")
@@ -575,8 +580,15 @@ sync_list_category() {
     fi
 
     echo "  -> $gname: $member_count entries"
-    unifi_replace_firewall_group "$site_json" "$gid" "$gname" "$gtype" "$part_file"
+    # Every group is still attempted even after a failure (a transient
+    # problem on one group shouldn't stop the rest from getting pushed),
+    # but the failure itself must not be lost: sync_lists.sh's own exit
+    # status - what a cron job checks to notice a bad run - depends on
+    # this function's return value.
+    unifi_replace_firewall_group "$site_json" "$gid" "$gname" "$gtype" "$part_file" \
+      || push_failures=$((push_failures + 1))
   done
 
   rm -rf "$workdir"
+  (( push_failures == 0 ))
 }

@@ -169,8 +169,9 @@ One file per UniFi site/controller, copied from
   pass on the command line.
 - `host` - controller base URL including scheme, e.g. `https://192.168.1.1`.
 - `api_key` - the API key from Setup step 2.
-- `verify_cert` - `true` to validate the controller's TLS certificate.
-  Defaults to `false` (most local controllers are self-signed).
+- `verify_cert` - TLS certificate verification mode. Defaults to `false`
+  (most local controllers are self-signed) - see
+  [Certificate verification](#certificate-verification).
 - `group_max_members` - max members per firewall group, default `5000`.
   Lowering it is safe; raising it is not recommended - UniFi gateways can
   become slow or unstable with much larger groups.
@@ -197,6 +198,22 @@ name and type match what a category in `config/lists.json` expects (e.g.
 `"Firehol Level 1-1"`, `"Firehol Level 1-2"`, ...) and registers them into
 `groups` for you, so `sync_lists.sh` reuses them instead of creating
 duplicates alongside them. See [sync_groups.sh](#scripts).
+
+### Certificate verification
+
+`verify_cert` takes one of:
+
+- `false` / omitted (default) - no TLS verification.
+- `true` / `"system"` - normal verification against your system's CA
+  store. Only works if the controller has a CA-trusted certificate.
+- one or more `"sha256//<base64>"` pins, `;`-separated - **recommended**.
+  Pins the controller's public key (curl's `--pinnedpubkey`), which
+  works with a self-signed certificate but still catches a swapped one.
+  Use two pins during a certificate rotation.
+
+Get the current pin with `./get_cert_pin.sh https://192.168.1.1` (or
+`./get_cert_pin.sh my-site` for an already-configured site). It just
+prints the pin plus subject/issuer/expiry for you to check.
 
 ### Lists (`config/lists.json`)
 
@@ -349,6 +366,10 @@ config.
   JSON.
 - `set_device_disabled.sh <site_name> <device_id> <true|false>` - enable
   or disable a UniFi device.
+- `get_cert_pin.sh <https://host[:port]|site_name>` - print a
+  controller's current TLS certificate pin (plus subject/issuer/expiry),
+  ready to paste into that site's `verify_cert` - see
+  [Certificate verification](#certificate-verification).
 - `validate_config.sh` - validate every config file with specific error
   messages.
 

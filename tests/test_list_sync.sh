@@ -337,6 +337,41 @@ test_fetch_list_reports_warning_not_failure_when_url_unreachable() {
   assert_contains "$output" "Unable to get list from"
 }
 
+# _curl_proto_redir_for <url>: stubs curl to record whatever value follows
+# --proto-redir in its argv, runs fetch_list against url (curl itself
+# fails - the stub never touches the network - so fetch_list's own return
+# status/warning are irrelevant here, only what it invoked curl with),
+# then prints the recorded value.
+_curl_proto_redir_for() {
+  local url="$1" out="$TMP_DIR/out.txt" recorded="$TMP_DIR/proto_redir.txt"
+  : > "$recorded"
+  curl() {
+    local -a args=("$@")
+    local i
+    for (( i = 0; i < ${#args[@]}; i++ )); do
+      if [[ "${args[$i]}" == "--proto-redir" ]]; then
+        printf '%s' "${args[$((i + 1))]}" > "$recorded"
+      fi
+    done
+    return 1
+  }
+  fetch_list "$url" "$out" >/dev/null 2>&1 || true
+  unset -f curl
+  cat "$recorded"
+}
+
+test_fetch_list_locks_an_https_feed_to_https_only_redirects() {
+  local value
+  value=$(_curl_proto_redir_for "https://example.invalid/list.txt")
+  assert_eq "=https" "$value" "an https:// feed must not be redirectable down to plaintext http"
+}
+
+test_fetch_list_allows_either_scheme_on_redirect_for_an_http_feed() {
+  local value
+  value=$(_curl_proto_redir_for "http://example.invalid/list.txt")
+  assert_eq "=https,http" "$value" "an http:// feed has nothing to downgrade from, so redirects keep allowing either scheme"
+}
+
 # --- fetch_category_content: once-per-run fetch, skip-if-unchanged, --force ---
 #
 # _list_state_fetch is stubbed for every test that exercises conditional-
@@ -758,6 +793,45 @@ test_sync_list_category_does_not_persist_a_group_when_creation_fails() {
   assert_status 1 "$rc"
   assert_eq "null" "$(jq -r '.groups.testcat // "null"' "$SITE_FILE")"
   assert_eq "0" "$(wc -l < "$CALLS_LOG" | tr -d '[:space:]')"
+}
+
+test_sync_list_category_fails_when_pushing_members_fails() {
+  # Regression test: sync_list_category used to ignore
+  # unifi_replace_firewall_group's return value entirely - its own return
+  # status was just whatever `rm -rf "$workdir"` happened to return
+  # (almost always 0), so a push failure (e.g. a TLS pin mismatch, or any
+  # other API error) was silently reported as a successful sync. This is
+  # what sync_lists.sh's own exit status - what a cron job checks to
+  # notice a bad run - depends on.
+  unifi_replace_firewall_group() { return 1; }
+  local processed="$TMP_DIR/processed.list"
+  printf '198.51.100.1\n' > "$processed"
+  local site rc=0
+  site=$(_site_json)
+  sync_list_category "$site" testcat "Test Cat-%d" address-group 1 "$processed" >/dev/null 2>&1 || rc=$?
+  assert_status 1 "$rc"
+}
+
+test_sync_list_category_still_pushes_remaining_groups_after_one_fails() {
+  # A failure on one group's push must not stop the rest from being
+  # attempted - only the overall pass/fail result changes.
+  cat > "$SITE_FILE" <<'EOF'
+{"name": "Test Site", "host": "https://10.0.0.1", "api_key": "k", "group_max_members": 2, "groups": {}}
+EOF
+  unifi_replace_firewall_group() {
+    local group_id="$2" name="$3" group_type="$4" members_file="$5"
+    echo "$group_id|$name|$group_type" >> "$CALLS_LOG"
+    [[ "$name" == "Test Cat-1" ]] && return 1
+    return 0
+  }
+  local processed="$TMP_DIR/processed.list"
+  printf '198.51.100.1\n203.0.113.0/24\n2001:db8::1\n' > "$processed"
+  local site rc=0
+  site=$(_site_json)
+  sync_list_category "$site" testcat "Test Cat-%d" address-group 1 "$processed" >/dev/null 2>&1 || rc=$?
+  assert_status 1 "$rc"
+  grep -q "^gid-Test-Cat-1|Test Cat-1|address-group$" "$CALLS_LOG"
+  grep -q "^gid-Test-Cat-2|Test Cat-2|address-group$" "$CALLS_LOG"
 }
 
 test_ensure_min_groups_is_a_noop_when_enough_groups_exist() {

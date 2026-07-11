@@ -13,6 +13,9 @@
 _CONFIG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$_CONFIG_LIB_DIR/shell_compat.sh"
 source "$_CONFIG_LIB_DIR/validate.sh"
+# resolve_site below calls unifi_resolve_site_segment and
+# _unifi_warn_if_cert_unverified, both defined there.
+source "$_CONFIG_LIB_DIR/unifi_api.sh"
 
 _SITES_GLOB_EXCLUDE='*.example.json'
 
@@ -199,6 +202,10 @@ resolve_site() {
   local site_json="$1"
   local existing site_name host api_key verify_cert segment
 
+  host=$(jq -r '.host' <<<"$site_json")
+  verify_cert=$(jq -r '.verify_cert // false' <<<"$site_json")
+  _unifi_warn_if_cert_unverified "$verify_cert" "$host"
+
   existing=$(jq -r '.unifi_site // empty' <<<"$site_json")
   if [[ -n "$existing" ]]; then
     echo "$site_json"
@@ -206,9 +213,7 @@ resolve_site() {
   fi
 
   site_name=$(jq -r '.name' <<<"$site_json")
-  host=$(jq -r '.host' <<<"$site_json")
   api_key=$(jq -r '.api_key' <<<"$site_json")
-  verify_cert=$(jq -r '.verify_cert // false' <<<"$site_json")
 
   segment=$(unifi_resolve_site_segment "$host" "$api_key" "$verify_cert" "$site_name") || return 1
 

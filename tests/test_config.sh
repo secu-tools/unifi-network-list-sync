@@ -171,6 +171,52 @@ test_resolve_site_is_a_noop_when_unifi_site_already_set() {
   assert_eq "already-set" "$output"
 }
 
+# resolve_site's cert-unverified [WARN] (see _unifi_warn_if_cert_unverified
+# in lib/unifi_api.sh) fires on every call, independent of the
+# unifi_site-already-set fast path above - both of these use a site whose
+# unifi_site is already set, purely so resolve_site never has to make a
+# real network call to resolve it, keeping these tests fast/offline.
+# openssl is stubbed the same way lib/unifi_api.sh's own tests stub it, so
+# the [WARN]'s "here is the current pin" lookup never touches the network
+# either.
+_stub_openssl_no_connection() {
+  openssl() {
+    case "$1" in
+      s_client) : ;;
+      x509|pkey|dgst|base64) cat >/dev/null ;;
+      *) command openssl "$@" ;;
+    esac
+  }
+}
+
+test_resolve_site_warns_on_stderr_when_verify_cert_is_false() {
+  local site stderr_out
+  site=$(get_site "$SITES_DIR" "Alpha")
+  set_site_field "$site" unifi_site already-set >/dev/null
+  site=$(get_site "$SITES_DIR" "Alpha")
+  _stub_openssl_no_connection
+  stderr_out=$(resolve_site "$site" 2>&1 >/dev/null)
+  unset -f openssl
+  assert_contains "$stderr_out" "verification is OFF"
+  assert_contains "$stderr_out" "10.0.0.1"
+}
+
+test_resolve_site_does_not_warn_when_verify_cert_is_system() {
+  echo '{"name": "Gamma", "host": "https://10.0.0.3", "api_key": "k", "verify_cert": "system", "unifi_site": "already-set", "groups": {}}' > "$SITES_DIR/gamma.json"
+  local site stderr_out
+  site=$(get_site "$SITES_DIR" "Gamma")
+  stderr_out=$(resolve_site "$site" 2>&1 >/dev/null)
+  assert_empty "$stderr_out"
+}
+
+test_resolve_site_does_not_warn_when_verify_cert_is_a_pin() {
+  echo '{"name": "Delta", "host": "https://10.0.0.4", "api_key": "k", "verify_cert": "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "unifi_site": "already-set", "groups": {}}' > "$SITES_DIR/delta.json"
+  local site stderr_out
+  site=$(get_site "$SITES_DIR" "Delta")
+  stderr_out=$(resolve_site "$site" 2>&1 >/dev/null)
+  assert_empty "$stderr_out"
+}
+
 test_config_require_sites_dir_exits_when_no_site_files_exist() {
   local empty_dir output rc=0
   empty_dir=$(mktemp -d)

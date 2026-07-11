@@ -123,7 +123,13 @@ validate_site_json() {
       (if (.api_key? // "" | type != "string" or length == 0) then "api_key must be a non-empty string"
        elif (.api_key | test("[\"\\\\[:space:][:cntrl:]]")) then "api_key must not contain whitespace, quotes, backslashes, or control characters"
        else empty end),
-      (if has("verify_cert") and (.verify_cert | type != "boolean") then "verify_cert must be true or false" else empty end),
+      (.verify_cert? as $vc |
+        if $vc == null then empty
+        elif ($vc | type) == "boolean" then empty
+        elif ($vc | type) == "string" and $vc == "system" then empty
+        elif ($vc | type) == "string" and ($vc | test("^sha256//[A-Za-z0-9+/]{43}=(;sha256//[A-Za-z0-9+/]{43}=)*$")) then empty
+        else "verify_cert must be true, false, \"system\", or one or more \"sha256//<base64>\" certificate pins separated by a semicolon (see README - Certificate verification)"
+        end),
       (if has("auto_expand_groups") and (.auto_expand_groups | type != "boolean") then "auto_expand_groups must be true or false" else empty end),
       (if has("unifi_site") and (.unifi_site | type != "string" or length == 0) then "unifi_site must be a non-empty string when present"
        elif has("unifi_site") and (.unifi_site | test("^[A-Za-z0-9_-]+$") | not) then "unifi_site may only contain letters, digits, hyphens, and underscores"

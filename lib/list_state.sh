@@ -115,12 +115,12 @@ list_state_prune_orphans() {
 # Prints the HTTP status code on stdout (curl's own %{http_code}, which is
 # "000" if no response was received at all); returns curl's exit status.
 # curl hardening: redirects capped and restricted to http(s), 100 MB
-# download cap, two retries.
+# download cap, 5 retries.
 _list_state_fetch() {
   local url="$1" out_tmp="$2" headers_file="$3"; shift 3
   curl "$url" -o "$out_tmp" -D "$headers_file" -sfL \
     --connect-timeout 30 --max-time 180 --max-redirs 5 \
-    --proto-redir =https,http --max-filesize 104857600 --retry 2 \
+    --proto-redir =https,http --max-filesize 104857600 --retry 5 \
     -w '%{http_code}' "$@"
 }
 
