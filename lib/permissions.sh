@@ -42,8 +42,14 @@ _perm_fs_enforces_posix_perms() {
 # Prints a single [WARN] block to stderr listing every path under
 # <project_root> that is wider open than it should be:
 #   - config/**: no group/other access at all (holds live API keys)
-#   - everything else (scripts, lib/, tests/, ...) except logs/, docs/,
-#     and .github/: no group/other write or execute access
+#   - lib/**.sh, tests/**.sh: these are only ever sourced or run via an
+#     explicit "bash file.sh"/"zsh file.sh", never executed directly, so
+#     they need no execute bit at all - 644 or less (any execute bit, or
+#     any group/other write, is flagged)
+#   - everything else (the root-level entry scripts meant to be run as
+#     "./script.sh", ...) except logs/, docs/, and .github/: no group/
+#     other write access (755 or less is fine - group/other read+execute
+#     is tolerated, only write is flagged)
 # Never exits/fails the calling script - this is advisory only.
 check_permissions() {
   [[ "${_PERMISSIONS_CHECKED:-}" == "1" ]] && return 0
@@ -67,12 +73,34 @@ check_permissions() {
     done < <(find "$root/config" 2>/dev/null)
   fi
 
+  # -type f only: lib/ and tests/ themselves still need their directory
+  # execute bit to be traversable at all - that is not the same thing as
+  # one of the .sh files inside them being (unnecessarily) executable.
+  local sourced_dir
+  for sourced_dir in "$root/lib" "$root/tests"; do
+    [[ -d "$sourced_dir" ]] || continue
+    while IFS= read -r fs_path; do
+      mode=$(_perm_mode "$fs_path") || continue
+      [[ -n "$mode" ]] || continue
+      if (( 8#$mode & 8#133 )); then
+        issues+=("$fs_path (mode $mode, expected $(_perm_expected_mode "$mode" 133))")
+      fi
+    done < <(find "$sourced_dir" -type f 2>/dev/null)
+  done
+
   while IFS= read -r fs_path; do
     [[ "$fs_path" == "$root" ]] && continue
+    # The .sh files under lib/ and tests/ were just checked above under
+    # the stricter no-execute mask - skip just those here (the lib/ and
+    # tests/ directory entries themselves still fall through to this
+    # loop's own check, same as any other directory).
+    case "$fs_path" in
+      "$root/lib"/*.sh|"$root/tests"/*.sh) continue ;;
+    esac
     mode=$(_perm_mode "$fs_path") || continue
     [[ -n "$mode" ]] || continue
-    if (( 8#$mode & 8#033 )); then
-      issues+=("$fs_path (mode $mode, expected $(_perm_expected_mode "$mode" 033))")
+    if (( 8#$mode & 8#022 )); then
+      issues+=("$fs_path (mode $mode, expected $(_perm_expected_mode "$mode" 022))")
     fi
   done < <(find "$root" \
              \( -path "$root/config" -o -path "$root/logs" -o -path "$root/docs" \
@@ -86,5 +114,7 @@ check_permissions() {
   for i in "${issues[@]}"; do
     echo "[WARN]   $i" >&2
   done
-  echo "[WARN] Fix: chmod -R go-rwx config; chmod -R go-wx lib tests *.sh" >&2
+  echo "[WARN] Fix: chmod -R go-rwx config" >&2
+  echo "[WARN]      chmod 644 lib/*.sh tests/*.sh && chmod go-w lib tests" >&2
+  echo "[WARN]      chmod 755 *.sh" >&2
 }

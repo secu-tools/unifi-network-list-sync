@@ -14,11 +14,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$SCRIPT_DIR/lib/shell_compat.sh"
 source "$SCRIPT_DIR/lib/deps.sh"
 source "$SCRIPT_DIR/lib/permissions.sh"
+source "$SCRIPT_DIR/lib/git_verify.sh"
 source "$SCRIPT_DIR/lib/config.sh"
 source "$SCRIPT_DIR/lib/unifi_api.sh"
 
 check_dependencies
 check_permissions "$SCRIPT_DIR"
+check_git_integrity "$SCRIPT_DIR"
 
 SITES_DIR="$SCRIPT_DIR/config/sites"
 config_require_sites_dir "$SITES_DIR"

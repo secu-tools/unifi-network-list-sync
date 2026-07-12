@@ -10,10 +10,11 @@ source "$ROOT_DIR/lib/permissions.sh"
 
 setup() {
   PERM_ROOT=$(mktemp -d)
-  mkdir -p "$PERM_ROOT/config/sites" "$PERM_ROOT/lib" "$PERM_ROOT/logs" \
-    "$PERM_ROOT/docs" "$PERM_ROOT/.github"
+  mkdir -p "$PERM_ROOT/config/sites" "$PERM_ROOT/lib" "$PERM_ROOT/tests" \
+    "$PERM_ROOT/logs" "$PERM_ROOT/docs" "$PERM_ROOT/.github"
   echo '{}' > "$PERM_ROOT/config/sites/site.json"
   echo '#!/bin/bash' > "$PERM_ROOT/lib/helper.sh"
+  echo '#!/bin/bash' > "$PERM_ROOT/tests/test_helper.sh"
   echo 'run log' > "$PERM_ROOT/logs/run.log"
   echo 'example' > "$PERM_ROOT/docs/example.json"
   echo 'workflow' > "$PERM_ROOT/.github/ci.yml"
@@ -31,12 +32,22 @@ _skip_if_no_posix_perms() {
   _perm_fs_enforces_posix_perms "$PERM_ROOT"
 }
 
+# Locks down everything to what should be a fully clean baseline: config
+# owner-only, lib/tests .sh files at 644 (no execute), the root entry
+# script at 755 (execute needed). Individual tests loosen one thing at a
+# time from here.
+_lock_down_baseline() {
+  chmod 700 "$PERM_ROOT" "$PERM_ROOT/config" "$PERM_ROOT/config/sites" \
+    "$PERM_ROOT/lib" "$PERM_ROOT/tests"
+  chmod 600 "$PERM_ROOT/config/sites/site.json"
+  chmod 644 "$PERM_ROOT/lib/helper.sh" "$PERM_ROOT/tests/test_helper.sh"
+  chmod 755 "$PERM_ROOT/script.sh"
+}
+
 test_flags_wide_open_config_file() {
   _skip_if_no_posix_perms || return 0
-  chmod 700 "$PERM_ROOT" "$PERM_ROOT/config" "$PERM_ROOT/config/sites"
+  _lock_down_baseline
   chmod 644 "$PERM_ROOT/config/sites/site.json"
-  chmod 700 "$PERM_ROOT/lib" && chmod 600 "$PERM_ROOT/lib/helper.sh"
-  chmod 700 "$PERM_ROOT" && chmod 600 "$PERM_ROOT/script.sh"
 
   local output
   output=$(check_permissions "$PERM_ROOT" 2>&1)
@@ -44,10 +55,9 @@ test_flags_wide_open_config_file() {
   assert_contains "$output" "[WARN]"
 }
 
-test_flags_group_writable_script() {
+test_flags_group_writable_root_script() {
   _skip_if_no_posix_perms || return 0
-  chmod 700 "$PERM_ROOT" "$PERM_ROOT/config" "$PERM_ROOT/config/sites" "$PERM_ROOT/lib"
-  chmod 600 "$PERM_ROOT/config/sites/site.json" "$PERM_ROOT/lib/helper.sh"
+  _lock_down_baseline
   chmod 664 "$PERM_ROOT/script.sh"
 
   local output
@@ -55,22 +65,71 @@ test_flags_group_writable_script() {
   assert_contains "$output" "script.sh"
 }
 
-test_silent_when_everything_locked_down() {
+test_silent_on_clean_baseline() {
   _skip_if_no_posix_perms || return 0
-  chmod 700 "$PERM_ROOT" "$PERM_ROOT/config" "$PERM_ROOT/config/sites" "$PERM_ROOT/lib"
-  chmod 600 "$PERM_ROOT/config/sites/site.json"
-  chmod 744 "$PERM_ROOT/lib/helper.sh" "$PERM_ROOT/script.sh"
+  _lock_down_baseline
 
   local output
   output=$(check_permissions "$PERM_ROOT" 2>&1)
   assert_empty "$output"
 }
 
+test_silent_when_root_script_is_755() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  chmod 755 "$PERM_ROOT/script.sh"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_empty "$output"
+}
+
+test_flags_executable_lib_script() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  chmod 744 "$PERM_ROOT/lib/helper.sh"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_contains "$output" "helper.sh"
+  assert_contains "$output" "[WARN]"
+}
+
+test_flags_executable_tests_script() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  chmod 700 "$PERM_ROOT/tests/test_helper.sh"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_contains "$output" "test_helper.sh"
+  assert_contains "$output" "[WARN]"
+}
+
+test_silent_when_lib_script_is_644_or_less() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  chmod 600 "$PERM_ROOT/lib/helper.sh" "$PERM_ROOT/tests/test_helper.sh"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_empty "$output"
+}
+
+test_flags_wide_open_lib_directory_itself() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  chmod 777 "$PERM_ROOT/lib"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_contains "$output" "/lib"
+  assert_contains "$output" "[WARN]"
+}
+
 test_ignores_logs_docs_and_github() {
   _skip_if_no_posix_perms || return 0
-  chmod 700 "$PERM_ROOT" "$PERM_ROOT/config" "$PERM_ROOT/config/sites" "$PERM_ROOT/lib"
-  chmod 600 "$PERM_ROOT/config/sites/site.json"
-  chmod 744 "$PERM_ROOT/lib/helper.sh" "$PERM_ROOT/script.sh"
+  _lock_down_baseline
   chmod 777 "$PERM_ROOT/logs/run.log" "$PERM_ROOT/docs/example.json" "$PERM_ROOT/.github/ci.yml"
 
   local output
