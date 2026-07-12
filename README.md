@@ -93,32 +93,22 @@ needed.
 
 ## Setup
 
-1. Get the code - clone the repository. A shallow clone (`--depth 1`) is
-   recommended: it fetches only the latest snapshot instead of the full
-   history, which keeps the download small.
+1. Get the code - a shallow clone (`--depth 1`) keeps the download small:
    ```
    git clone --depth 1 https://github.com/secu-tools/unifi-network-list-sync.git
    cd unifi-network-list-sync
    ```
-   This clones the default branch (`main`). To use a different branch
-   instead, list the available ones first:
-   ```
-   git ls-remote --heads https://github.com/secu-tools/unifi-network-list-sync.git
-   ```
-   then add `--branch <name>` to the clone command above to grab that specific branch.
+   For a branch other than `main`, add `--branch <name>`.
 
    > [!TIP]
-   > To upgrade later without turning the shallow clone into a full one,
-   > from inside the repo directory:
+   > To upgrade later (stays shallow), from inside the repo directory:
    > ```
    > git fetch --depth 1 origin main
    > git checkout main
    > git reset --hard origin/main
    > ```
-   > This discards any local edits to the scripts themselves, but never
-   > touches `config/` - it is git-ignored (see
-   > [Configuration](#configuration)), so your sites/lists/state are
-   > untouched by an upgrade.
+   > This discards local edits to the scripts but never touches
+   > `config/` (git-ignored) - your sites/lists/state survive upgrades.
 
 2. Create an API key in the UniFi Network application: open the
    Integrations panel (plug icon, bottom of the left sidebar), click
@@ -148,11 +138,9 @@ needed.
 
 > [!TIP]
 > Adding another site later? Run `./sync_lists.sh my-new-site --force`
-> once. Normal runs skip re-pushing a list to every site whenever its
-> source hasn't changed since the last run (see
-> [What is config/.lists_state.json?](#what-is-configlists_statejson)) -
-> `--force` bypasses that so the new site gets populated immediately
-> instead of waiting for a source to actually change.
+> once, so the new site is populated immediately - normal runs skip
+> sources that haven't changed since the last run (see
+> [What is config/.lists_state.json?](#what-is-configlists_statejson)).
 
 ## Configuration
 
@@ -214,6 +202,9 @@ duplicates alongside them. See [sync_groups.sh](#scripts).
 Get the current pin with `./get_cert_pin.sh https://192.168.1.1` (or
 `./get_cert_pin.sh my-site` for an already-configured site).
 
+Every HTTPS connection (controller and list downloads) requires TLS 1.2
+or newer.
+
 ### Lists (`config/lists.json`)
 
 The registry of lists to sync, shared by all sites. Two ready-to-use
@@ -254,13 +245,10 @@ Each entry:
 - `display_name` - shown in log output.
 - `name_template` - the UniFi group name; `%d` numbers multiple groups
   (e.g. `"Firehol Level 1-%d"` -> `"Firehol Level 1-1"`, `"-2"`, ...). A
-  template with no `%d` (e.g. `"Firehol Webserver"`) is used as-is for the
-  first group; if this category's `min_groups` (below) is more than one, or
-  its starting content already needs more than one group, the overflow
-  automatically gets its own group named `"Firehol Webserver 2"`,
-  `"Firehol Webserver 3"`, etc. right from that first sync. If the list
-  grows further **after** that, whether the overflow gets yet another new
-  group or is dropped instead depends on `auto_expand_groups` (below).
+  template with no `%d` (e.g. `"Firehol Webserver"`) is used as-is for
+  the first group, with any overflow auto-numbered `"Firehol Webserver
+  2"`, `"3"`, etc. Growth **after** the first sync is governed by
+  `auto_expand_groups` (below).
 - `group_type` - `"address-group"` (IPv4) or `"ipv6-address-group"` (IPv6).
 - `min_groups` - always keep at least this many groups registered, even if
   the list currently fits in fewer.
@@ -454,11 +442,37 @@ cloud (UI.com / SSO) credentials are a different thing and will not work.
 <details>
 <summary>Why do I see file-permission warnings?</summary>
 
-`config/` holds live API keys, so every script warns (without stopping) if
-`config/` or the scripts themselves are accessible to other users. Fix
-with `chmod -R go-rwx config` and `chmod -R go-wx` on the paths named. The
-check is skipped on filesystems without POSIX permissions (e.g.
+`config/` holds live API keys, so every script warns (without stopping)
+when project files are wider open than they should be: `config/` readable
+by other local users, scripts writable by them, an unexpected
+setuid/setgid bit, or writable `.git` metadata (which would let another
+local user plant a git hook). Fix with:
+
+```
+chmod -R go-rwx config
+chmod 644 lib/*.sh tests/*.sh && chmod go-w lib tests
+chmod 755 *.sh
+```
+
+plus `chmod go-w` on any other path the warning names. The check is
+skipped on filesystems that don't enforce POSIX permissions (e.g.
 Windows/NTFS), where it would be meaningless.
+</details>
+
+<details>
+<summary>Why do I see a "Local files modified" or "not found on git remote" warning?</summary>
+
+When the project directory is a git clone, every script starts with a
+quick advisory integrity check of its own checkout: uncommitted changes
+to tracked files, untracked `.sh` files, or a HEAD commit that the
+`origin` remote does not have each print a `[WARN]` - a heads-up that the
+code about to run is not what was published. Anything under `config/`
+and `docs/` is never flagged - those are yours to edit. If a flagged
+change is yours (you edited a script, or you are developing), ignore the
+warning or commit; each warning names the exact git command to inspect
+with. It never blocks a run: an unreachable remote is reported as
+exactly that, and the check skips itself when git or an `origin` remote
+is missing.
 </details>
 
 <details id="what-is-configlists_statejson">

@@ -3,12 +3,9 @@
 # SPDX-License-Identifier: MIT
 #
 # Unit tests for lib/list_state.sh - the small persistent per-category
-# state file (config/.lists_state.json). This only covers the
-# low-level read/write/prune/fetch-wrapper/header-parsing primitives;
-# the actual fetch-once-per-run/skip-if-unchanged orchestration
-# (fetch_category_content) lives in lib/list_sync.sh and is tested in
-# tests/test_list_sync.sh, the same split the old lib/list_cache.sh /
-# lib/list_sync.sh tests used.
+# state file (config/.lists_state.json). Only the low-level read/write/
+# prune/fetch-wrapper/header-parsing primitives; the skip-if-unchanged
+# orchestration on top is tested in tests/test_list_sync.sh.
 
 source "$ROOT_DIR/lib/list_state.sh"
 
@@ -204,4 +201,12 @@ test_list_state_fetch_passes_k_to_curl_when_verify_cert_is_false() {
   _list_state_fetch "https://example.com/list.txt" "$STATE_DIR/out" "$STATE_DIR/headers" "false" >/dev/null 2>&1 || true
   unset -f curl
   assert_contains "$(cat "$recorded")" $'\n-k\n'
+}
+
+test_list_state_fetch_enforces_a_tls_1_2_minimum() {
+  local recorded="$STATE_DIR/curl_args.txt"
+  curl() { { printf '%s\n' "$@"; echo "__END__"; } > "$recorded"; return 1; }
+  _list_state_fetch "https://example.com/list.txt" "$STATE_DIR/out" "$STATE_DIR/headers" "true" >/dev/null 2>&1 || true
+  unset -f curl
+  assert_contains "$(cat "$recorded")" $'\n--tlsv1.2\n'
 }

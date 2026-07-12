@@ -11,13 +11,9 @@
 #   site_name: "name" of a site from config/sites/*.json (e.g. "Main Site").
 #              Syncs every configured site if omitted - this is what you
 #              want for a scheduled run (see "Scheduling" in README.md).
-#   --force:   ignore config/.lists_state.json entirely - re-fetch
-#              every list unconditionally and re-push it to every site
-#              even if nothing changed. Use this once after adding a new
-#              site (see "Configuration" in README.md), or any time you
-#              want to force a full re-sync. The resulting state is still
-#              recorded, so the next normal run resumes the usual
-#              skip-if-unchanged behavior from there.
+#   --force:   ignore config/.lists_state.json - re-fetch and re-push
+#              everything even if nothing changed. Use once after adding
+#              a new site, or to force a full re-sync.
 #
 # Exits non-zero if any site or list failed to sync, so schedulers (cron,
 # Task Scheduler) can detect a bad run. A run-lock prevents two instances
@@ -64,26 +60,26 @@ if ! acquire_lock "$LOCK_DIR"; then
   exit 1
 fi
 
-# All temp files this run creates (downloads, processed lists, chunk dirs,
-# curl auth files) go into one run-scoped directory that is removed on ANY
-# exit - normal, error, or interrupt - so repeated scheduled runs can't
-# slowly fill /tmp. Nothing under here is ever meant to survive past this
-# run - see lib/list_state.sh for the (much smaller) state that does.
+# Every temp file this run creates (downloads, chunks, curl auth files)
+# lives in one run-scoped directory, removed on ANY exit so scheduled
+# runs can't slowly fill /tmp.
 RUN_TMP_DIR=$(mktemp -d)
 export TMPDIR="$RUN_TMP_DIR"
 trap 'rm -rf "$RUN_TMP_DIR"; release_lock "$LOCK_DIR"' EXIT
+# An untrapped INT/TERM/HUP kills the shell WITHOUT running the EXIT trap
+# (leaving the temp dir and the lock behind until the next run reclaims
+# it) - turn them into a normal exit so cleanup always runs.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
-# Where this run's processed list content and per-category raw downloads
-# live - both are read-only (chmod 444) once written, and both disappear
-# with RUN_TMP_DIR at exit; nothing here is ever read by a later run.
+# This run's processed lists and raw downloads - read-only once written,
+# gone with RUN_TMP_DIR at exit.
 CONTENT_DIR="$RUN_TMP_DIR/lists"
 RAW_DIR="$RUN_TMP_DIR/raw"
 mkdir -p "$CONTENT_DIR" "$RAW_DIR"
 
-# The only thing that survives between runs: HTTP validators (Last-
-# Modified/ETag) and a content hash per category, so a later run can tell
-# "did this change" without keeping any actual list content around - see
-# lib/list_state.sh.
+# The only thing that survives between runs - see lib/list_state.sh.
 STATE_FILE="$SCRIPT_DIR/config/.lists_state.json"
 
 SITES_DIR="$SCRIPT_DIR/config/sites"
@@ -91,20 +87,14 @@ LISTS_FILE="$SCRIPT_DIR/config/lists.json"
 config_require_sites_dir "$SITES_DIR"
 config_require_lists_file "$LISTS_FILE"
 
-# Runs the actual sync, printing progress/errors to stdout/stderr as it
-# goes. Kept as its own function so it can be run either directly, or
-# wrapped in the tee-to-logfile pipeline below - a pipeline's left-hand
-# side runs in a subshell, so its exit status isn't otherwise visible to
-# the caller.
+# Runs the actual sync. Its own function so it can run directly or
+# wrapped in the tee-to-logfile pipeline below.
 _run_sync() {
   local lists_json list_count failures=0 matched_site=0
   local site site_name i entry
 
-  # Phase counter for the "=== [... (n/total)] ===" headers below: phase 1
-  # is always the once-per-run fetch pass, then one phase per site this
-  # run will actually touch - just the one named site if SITE_NAME was
-  # given, every configured site otherwise - so the count in the header
-  # matches what actually prints, not every site that merely exists.
+  # Phase counter for the "=== [... (n/total)] ===" headers: the fetch
+  # pass, then one phase per site this run actually touches.
   local total_sites total_phases site_phase=1
   if [[ -n "$SITE_NAME" ]]; then
     total_sites=1
@@ -120,10 +110,8 @@ _run_sync() {
   # state file doesn't grow unbounded as sources are added/removed.
   list_state_prune_orphans "$STATE_FILE" "$(jq -r '.[].category' <<<"$lists_json")"
 
-  # Parse every list entry's fields ONCE, up front, rather than once per
-  # (site, entry) pair inside the site loop - with several sites, that
-  # repeated jq parsing was pure duplicated work (8 jq calls per entry per
-  # site, for values that never change between sites).
+  # Parse every list entry's fields once, up front - they never change
+  # between sites.
   local -a e_display=() e_category=() e_template=() e_gtype=() e_min=() e_url=() e_preprocess=() e_jsonpath=() e_autoexpand=() e_verifycert=()
   for (( i = 0; i < list_count; i++ )); do
     entry=$(jq -c ".[$i]" <<<"$lists_json")
@@ -136,20 +124,14 @@ _run_sync() {
     e_preprocess+=("$(jq -r '.preprocess // "cat"' <<<"$entry")")
     e_jsonpath+=("$(jq -r '.json_path // ""' <<<"$entry")")
     e_autoexpand+=("$(jq -r 'if has("auto_expand_groups") then (.auto_expand_groups | tostring) else "false" end' <<<"$entry")")
-    # Not ".verify_cert // true": jq's "//" falls through to the
-    # right-hand side for a JSON `false` too, same as null/missing (see
-    # lib/config.sh's site_auto_expand_groups for the same gotcha) - that
-    # would silently turn an explicit "verify_cert": false back into
-    # "true" here.
+    # has() rather than "//": jq's "//" treats a JSON false like
+    # null/missing (see _unifi_site_vars in lib/unifi_api.sh).
     e_verifycert+=("$(jq -r 'if has("verify_cert") then .verify_cert else true end' <<<"$entry")")
   done
 
-  # Fetch + process every category ONCE, before touching any site - not
-  # once per (site, category) as before. A category whose source hasn't
-  # actually changed since the last run is skipped entirely here (no
-  # extraction, no site will be touched for it below); one that failed to
-  # fetch is also skipped for every site, counted as a single failure
-  # rather than once per site.
+  # Fetch + process every category once, before touching any site. An
+  # unchanged category is skipped entirely below; a failed one is skipped
+  # for every site and counted as a single failure.
   echo "=== [Fetching lists (1/$total_phases)] ==="
 
   local -a e_outcome=() e_file=()
@@ -218,9 +200,9 @@ logging_load "$LOGGING_FILE"
 if [[ "$LOG_ENABLED" == "true" ]]; then
   LOG_FILE=$(logging_new_run_path "$SCRIPT_DIR" "$LOGGING_FILE")
 
-  # The left side of the tee pipeline runs in a subshell, so _run_sync's
-  # exit status is smuggled out through a temp file rather than a variable.
-  # ("run_rc" rather than "status": "status" is a read-only special in zsh.)
+  # The left side of the tee pipeline is a subshell, so _run_sync's exit
+  # status comes out through a temp file. ("run_rc", not "status" - a
+  # read-only special in zsh.)
   STATUS_FILE=$(mktemp)
   {
     echo "===== Sync run started: $(date '+%Y-%m-%d %H:%M:%S %z') ====="

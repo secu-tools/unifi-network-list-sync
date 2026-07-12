@@ -6,16 +6,10 @@
 # chunk into a UniFi firewall group" pipeline.
 #
 # Group registrations for each (site, category) live in that site's own
-# config/sites/<name>.json file and are managed automatically:
-#   - if more chunks are needed than groups exist, new groups are created
-#     via the API and appended to the site's config file.
-#   - if fewer chunks are needed than groups exist, the extra groups are
-#     emptied (not deleted) so they can be reused later.
-#
-# The maximum members per group is read per-site from that site's
-# "group_max_members" field (default 5000 - see README.md's Configuration
-# section for why raising it is not recommended: UniFi Gateways can become
-# seriously slow/unstable with much larger address-groups).
+# config/sites/<name>.json file and are managed automatically: new groups
+# are created when more chunks are needed, and extra groups are emptied
+# (not deleted) when fewer are. Max members per group comes from the
+# site's "group_max_members" (default 5000 - see README's Configuration).
 
 _LIST_SYNC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$_LIST_SYNC_DIR/shell_compat.sh"
@@ -26,34 +20,22 @@ source "$_LIST_SYNC_DIR/list_state.sh"
 # fetch_list below needs _verify_cert_curl_opts/_verify_cert_is_off.
 source "$_LIST_SYNC_DIR/unifi_api.sh"
 
-# Some upstream feeds (AWS, GCP) publish their ranges as JSON rather than
-# one CIDR per line. The "preprocess" pipeline is deliberately restricted
-# to plain text filters (see validate.sh), so it cannot pull fields out of
-# JSON - and letting a raw jq filter come from config would defeat the
-# point of that allowlist.
-#
-# Instead, "json_path" in lists.json names WHERE in the JSON document the
-# addresses live, as dot-separated field names (e.g. "prefixes.ip_prefix"
-# for AWS's ip-ranges.json). Arrays are traversed automatically at every
-# level, and non-string leaves are dropped, so one path works whether a
-# level is an object, an array of objects, or an array of strings. The
-# path is validated against a strict character set (letters, digits,
-# underscore, hyphen, dots) both here and at config-validation time, and
-# each segment is spliced into the jq program as a quoted literal key -
-# no jq syntax can be smuggled in through it.
+# "json_path" in lists.json names where in a JSON feed (AWS, GCP) the
+# addresses live, as dot-separated field names (e.g. "prefixes.ip_prefix").
+# Arrays are traversed automatically at every level and non-string leaves
+# dropped. The path is validated against a strict character set (here and
+# at config-validation time) and each segment is spliced into the jq
+# program as a quoted literal key - no jq syntax can be smuggled in.
 #
 # _json_path_jq_filter <json_path>
 # Prints the jq filter for a valid path, or fails (printing nothing) for
-# a malformed one. ("jpath" rather than "path" throughout: "path" is a
-# tied special in zsh - assigning it would clobber PATH.)
+# a malformed one. ("jpath" rather than "path": "path" is a tied special
+# in zsh - assigning it would clobber PATH.)
 _json_path_jq_filter() {
   local jpath="$1" seg rest filter="" had_dot
   [[ -z "$jpath" ]] && return 1
-  # Split on "." without `read -a`, which bash and zsh spell differently,
-  # and without `[[ =~ ]]` for the per-segment validation below it used to
-  # do in one shot - a case/glob check is what the rest of this loop
-  # already uses, and it is what actually behaves the same under bash and
-  # zsh (their regex engines have proven not to agree here).
+  # Split on "." without `read -a`, and validate segments with case/glob
+  # rather than `[[ =~ ]]` - bash and zsh spell/behave differently on both.
   rest="$jpath"
   while :; do
     if [[ "$rest" == *.* ]]; then
@@ -131,18 +113,15 @@ _extract_and_normalize() {
 # fetch_list <url> <out_sorted_file> [preprocess_pipeline] [json_path] \
 #            [verify_cert]
 # Simple, uncached entry point: downloads url once and extracts/normalizes
-# it into out_sorted_file (see _extract_and_normalize). No caching of any
-# kind - every call hits the network. This is what sync_lists.sh's own
-# once-per-run pipeline (fetch_category_content, below) is built on top of;
-# this simpler form is useful directly for anything that just wants one
-# list fetched once (and is what most of this file's own tests exercise
-# the extraction rules through).
+# it into out_sorted_file (see _extract_and_normalize). Every call hits
+# the network - fetch_category_content below adds the skip-if-unchanged
+# layer on top.
 #
-# curl hardening: redirects are capped, and an https:// feed can't be
-# redirected down to plaintext http. Download size is capped at 100 MB,
-# retries 5 times. verify_cert (default "true" - same grammar as a
-# site's, see lib/validate.sh) controls certificate verification; a
-# [WARN] is printed when it leaves verification off.
+# curl hardening: TLS 1.2 minimum, redirects are capped, and an https://
+# feed can't be redirected down to plaintext http. Download size is
+# capped at 100 MB, retries 5 times. verify_cert (default "true" - same
+# grammar as a site's, see lib/validate.sh) controls certificate
+# verification; a [WARN] is printed when it leaves verification off.
 fetch_list() {
   local url="$1" out="$2" preprocess="${3:-cat}" json_path="${4:-}"
   local verify_cert="${5:-true}"
@@ -164,7 +143,7 @@ fetch_list() {
   done < <(_verify_cert_curl_opts "$verify_cert")
 
   raw=$(mktemp)
-  if ! curl "$url" -o "$raw" -sfL --connect-timeout 30 --max-time 180 \
+  if ! curl "$url" -o "$raw" -sfL --tlsv1.2 --connect-timeout 30 --max-time 180 \
        --max-redirs 5 --proto-redir "$proto_redir" --max-filesize 104857600 \
        --retry 5 "${tls_opts[@]}"; then
     echo "[WARN] Unable to get list from: $url" >&2
@@ -182,36 +161,24 @@ fetch_list() {
 
 # --- fetch_category_content: once-per-run fetch, with skip-if-unchanged ---
 #
-# The pipeline sync_lists.sh actually drives, once per (run, category) -
-# never once per (run, category, site), which is where the old cache_dir
-# design on fetch_list used to leave CPU on the table: several sites
-# syncing the same category re-ran ip_sort/cidr_aggregate on identical
-# input, once per site, every run.
-#
-# Two levels of "did anything change" are checked, cheapest first:
-#   1. HTTP conditional request (Last-Modified/ETag from the last run that
-#      actually processed this category, recorded in lib/list_state.sh's
-#      state file) - a "304 Not Modified" response means the source itself
-#      confirms nothing changed, so extraction never runs at all.
-#   2. A cksum of the processed (post ip_sort/cidr_aggregate) output,
-#      compared to the last recorded one - catches a source that re-serves
-#      with a bumped Last-Modified but an unchanged effective address set
-#      (rounds through CIDR aggregation, so cosmetic formatting differences
-#      don't count as a change either).
-#
-# Within one run, a URL shared by more than one category (e.g. AWS's
-# ip-ranges.json feeding both an ipv4 and an ipv6 category) is fetched at
-# most once - see _category_resolve_raw's in-run memo below - regardless of
-# how many categories or sites reference it.
+# The pipeline sync_lists.sh drives, once per (run, category) - never per
+# (run, category, site). Two levels of "did anything change", cheapest
+# first:
+#   1. HTTP conditional request (Last-Modified/ETag from lib/list_state.sh)
+#      - a 304 means extraction never runs at all.
+#   2. A cksum of the processed output vs the last recorded one - catches
+#      a source that re-serves with a bumped Last-Modified but an
+#      unchanged effective address set.
+# Within one run, a URL shared by several categories (e.g. AWS's
+# ip-ranges.json) is fetched at most once - see _category_resolve_raw's
+# in-run memo.
 declare -gA _CATEGORY_URL_RAW=()
 declare -gA _CATEGORY_URL_UNCHANGED=()
 declare -gA _CATEGORY_URL_LM=()
 declare -gA _CATEGORY_URL_ETAG=()
 
-# Clears the in-run URL memo. Production code never needs this (one
-# process = one run = one fresh set of empty arrays); it exists so tests
-# can simulate a brand new run within the same shell without the previous
-# simulated run's memo leaking into it.
+# Clears the in-run URL memo - only tests need this, to simulate a brand
+# new run within the same shell.
 _category_reset_url_memos() {
   _CATEGORY_URL_RAW=()
   _CATEGORY_URL_UNCHANGED=()
@@ -221,23 +188,16 @@ _category_reset_url_memos() {
 
 # _category_resolve_raw <url> <want_conditional> <last_modified> <etag> \
 #                        <raw_tmp_dir> <verify_cert>
-# Resolves raw content for url, reusing this run's in-run memo when
-# possible instead of hitting the network again. On success, sets
-# _RESOLVED_STATUS to "raw" (with _RESOLVED_RAW_FILE/_RESOLVED_LM/
-# _RESOLVED_ETAG populated) or "unchanged" (a conditional request
-# confirmed no change; the other _RESOLVED_* variables are left empty),
-# and returns 0. Returns 1 (nothing set) on a network/fetch failure.
+# Resolves raw content for url, reusing this run's memo when possible.
+# On success sets _RESOLVED_STATUS to "raw" (with _RESOLVED_RAW_FILE/
+# _RESOLVED_LM/_RESOLVED_ETAG) or "unchanged", and returns 0; returns 1
+# (nothing set) on a fetch failure.
 #
-# want_conditional selects whether a fresh network fetch (when one is
-# needed) sends If-Modified-Since/If-None-Match using last_modified/etag,
-# or fetches unconditionally (force, or no usable prior state for this
-# category) - only a conditional fetch can ever resolve to "unchanged".
-# A prior "unchanged" memo for this url is only reused when the caller
-# also wanted a conditional fetch; a caller that must have real content
-# (want_conditional=0) instead performs one real fetch and upgrades the
-# memo, so any later category sharing the url reuses that instead of
-# hitting the network a third time. verify_cert is only consulted when a
-# network fetch actually happens - see _list_state_fetch.
+# want_conditional=1 sends If-Modified-Since/If-None-Match - only a
+# conditional fetch can resolve to "unchanged", and only a conditional
+# caller may reuse an "unchanged" memo. A caller that must have real
+# content (want_conditional=0) performs one real fetch and upgrades the
+# memo for later categories sharing the url.
 _category_resolve_raw() {
   local url="$1" want_conditional="$2" lm="$3" etag="$4" raw_tmp_dir="$5" verify_cert="$6"
   _RESOLVED_STATUS=""
@@ -263,11 +223,9 @@ _category_resolve_raw() {
   tmp=$(mktemp "$raw_tmp_dir/raw_XXXXXX")
   headers=$(mktemp)
 
-  # "http_code"/"fetch_rc" rather than "status": "status" is a read-only
-  # special in zsh. The ${arr[@]+...} spelling expands to nothing when the
-  # array is empty - bash before 4.4 treats
-  # a plain "${arr[@]}" of an empty array as an unbound-variable error under
-  # set -u.
+  # "http_code"/"fetch_rc", not "status" (read-only special in zsh). The
+  # ${arr[@]+...} spelling below avoids bash 4.3's unbound-variable error
+  # on an empty array under set -u.
   local -a cond_args=()
   if [[ "$want_conditional" == "1" ]]; then
     [[ -n "$lm" ]] && cond_args+=(-z "$lm")
@@ -311,23 +269,15 @@ _category_resolve_raw() {
 # Returns:
 #   0 ("changed")   - out_file holds fresh processed content; push it.
 #   2 ("unchanged") - nothing to push this run; out_file is not written.
-#   1 ("failure")   - network or extraction error; out_file is not written.
-#     No stale-copy fallback: unlike the old cache, no prior content is
-#     ever kept around to fall back to, so a fetch failure always means
-#     "leave this category's existing groups untouched this run" - the
-#     same outcome as any other fetch failure already had.
+#   1 ("failure")   - network or extraction error; out_file is not
+#     written, and the category's existing groups stay untouched.
 #
-# force=1 bypasses both the conditional request and the content-hash
-# comparison - always fetches unconditionally and always reports "changed"
-# on success - but the resulting state (last_modified/etag/content_hash)
-# is still recorded, so the next non-forced run resumes the normal skip
-# logic from there.
+# force=1 bypasses the conditional request and the content-hash
+# comparison, but still records the resulting state so the next normal
+# run resumes the skip logic from there.
 #
-# verify_cert (default "true" - same grammar as a site's, see
-# lib/validate.sh) is only consulted when a network fetch actually
-# happens - a category resolved from this run's in-run memo or a "304 Not
-# Modified" response never touches curl at all, so there is nothing for
-# it to apply to.
+# verify_cert (default "true" - same grammar as a site's) only applies
+# when a network fetch actually happens.
 fetch_category_content() {
   local category="$1" url="$2" preprocess="$3" json_path="$4"
   local state_file="$5" force="$6" out_file="$7" raw_tmp_dir="${8:-.}"
@@ -453,19 +403,20 @@ ensure_min_groups() {
     gname=$(_group_name_from_template "$name_template" "$n")
     echo "  -> Creating firewall group '$gname'"
     gid=$(unifi_create_firewall_group "$site_json" "$gname" "$group_type") || return 1
-    append_group "$site_json" "$category" "$gid" "$gname" "$group_type"
+    # A failed write here must fail the run: the group now exists on the
+    # controller, and losing its registration would make the next run
+    # create a duplicate alongside it.
+    if ! append_group "$site_json" "$category" "$gid" "$gname" "$group_type"; then
+      echo "[ERROR] Created group '$gname' but could not save it - run ./sync_groups.sh to register it." >&2
+      return 1
+    fi
   done
 }
 
 # effective_auto_expand_groups <site_json> <list_auto_expand>
-# Resolves whether this category is allowed to grow past its existing
-# groups: both the site's own "auto_expand_groups" (see
-# site_auto_expand_groups, default false) AND this category's own
-# "auto_expand_groups" from config/lists.json (list_auto_expand - "true" or
-# "false"/"", default false when the category doesn't set one) must be
-# true. Deliberately an AND rather than one overriding the other - growth
-# being enabled can then never depend on missing just one of the two
-# flags, which is what makes it predictable. Prints "true" or "false".
+# Prints "true" only when BOTH the site's "auto_expand_groups" and this
+# category's own (from config/lists.json) are true - a deliberate double
+# opt-in, never one side overriding the other.
 effective_auto_expand_groups() {
   local site_json="$1" list_auto_expand="$2"
   if [[ "$(site_auto_expand_groups "$site_json")" == "true" && "$list_auto_expand" == "true" ]]; then
@@ -477,23 +428,15 @@ effective_auto_expand_groups() {
 
 # sync_list_category <site_json> <category> <name_template> <group_type> \
 #                     <min_groups> <processed_file> [list_auto_expand]
-# Chunks the already-fetched-and-normalized processed_file (see
-# fetch_category_content above - this no longer fetches anything itself)
-# and pushes each chunk into this site's firewall groups for category,
-# creating/emptying groups as needed.
+# Chunks the already-fetched-and-normalized processed_file and pushes
+# each chunk into this site's firewall groups for category, creating/
+# emptying groups as needed.
 #
-# Growing past min_groups to fit however many chunks the source currently
-# needs requires the site's own "auto_expand_groups" AND this category's
-# own "auto_expand_groups" from config/lists.json to both be true (see
-# effective_auto_expand_groups/site_auto_expand_groups - both default to
-# false, so growth is opt-in on both ends). Once a category already has at
-# least one group registered, anything less than that caps this run at
-# whatever group count already exists (never below min_groups) instead of
-# creating more, and any entries past that capacity are dropped (with a
-# [WARN] naming the count) rather than pushed anywhere. This never applies
-# to a category's very first sync (no groups registered yet) - the initial
-# min_groups/num_parts provisioning always happens regardless of this
-# setting.
+# Without the auto-expand double opt-in (see effective_auto_expand_groups)
+# a category with registered groups is capped at its existing group count
+# (never below min_groups); entries past that capacity are dropped with a
+# [WARN]. A category's very first sync always provisions whatever its
+# starting content needs, regardless of the setting.
 sync_list_category() {
   local site_json="$1" category="$2" name_template="$3"
   local group_type="$4" min_groups="$5" processed_file="$6"
@@ -574,11 +517,8 @@ sync_list_category() {
     return 1
   fi
 
-  # ensure_min_groups may have just persisted newly created groups to this
-  # site's file - re-read it so get_category_groups below sees them, rather
-  # than the now-stale in-memory site_json captured at the top of this
-  # function (which would otherwise make brand-new groups appear empty:
-  # created on the controller, but never actually pushed any members).
+  # ensure_min_groups may have just persisted new groups to the site's
+  # file - re-read it, or brand-new groups would never be pushed members.
   local site_file
   site_file=$(jq -r '._file' <<<"$site_json")
   site_json=$(jq -c --arg f "$site_file" '. + {_file: $f}' "$site_file")
@@ -602,11 +542,8 @@ sync_list_category() {
     fi
 
     echo "  -> $gname: $member_count entries"
-    # Every group is still attempted even after a failure (a transient
-    # problem on one group shouldn't stop the rest from getting pushed),
-    # but the failure itself must not be lost: sync_lists.sh's own exit
-    # status - what a cron job checks to notice a bad run - depends on
-    # this function's return value.
+    # Keep pushing the remaining groups after a failure, but never lose
+    # the failure itself - sync_lists.sh's exit status depends on it.
     unifi_replace_firewall_group "$site_json" "$gid" "$gname" "$gtype" "$part_file" \
       || push_failures=$((push_failures + 1))
   done

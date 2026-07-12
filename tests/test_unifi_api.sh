@@ -166,18 +166,13 @@ test_curl_opts_skips_verification_when_verify_cert_is_absent() {
   assert_contains "$joined" "-k|"
 }
 
-test_curl_opts_verifies_normally_when_verify_cert_is_true() {
-  local joined
-  joined=$(_curl_opts_joined "true")
-  assert_not_contains "$joined" "-k|"
-  assert_not_contains "$joined" "--pinnedpubkey"
-}
-
-test_curl_opts_verifies_normally_when_verify_cert_is_system() {
-  local joined
-  joined=$(_curl_opts_joined "system")
-  assert_not_contains "$joined" "-k|"
-  assert_not_contains "$joined" "--pinnedpubkey"
+test_curl_opts_verify_normally_for_true_and_system() {
+  local mode joined
+  for mode in true system; do
+    joined=$(_curl_opts_joined "$mode")
+    assert_not_contains "$joined" "-k|" "mode=$mode"
+    assert_not_contains "$joined" "--pinnedpubkey" "mode=$mode"
+  done
 }
 
 test_curl_opts_pins_and_skips_chain_check_for_a_sha256_pin() {
@@ -191,6 +186,14 @@ test_curl_opts_pins_carry_through_multiple_semicolon_separated_pins() {
   local joined
   joined=$(_curl_opts_joined "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha256//BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=")
   assert_contains "$joined" "--pinnedpubkey|sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha256//BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=|"
+}
+
+test_curl_opts_enforce_a_tls_1_2_minimum_in_every_mode() {
+  # The floor applies in every verify_cert mode, including false/pin.
+  local mode
+  for mode in true system false "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; do
+    assert_contains "$(_curl_opts_joined "$mode")" "--tlsv1.2|" "mode=$mode"
+  done
 }
 
 test_curl_opts_still_suppresses_stdout_but_not_stderr() {
@@ -322,17 +325,9 @@ test_parse_hostport_strips_a_trailing_path_and_query() {
 
 # --- _unifi_run_with_timeout ------------------------------------------------
 #
-# Every other test in this file stubs openssl entirely, so none of them
-# exercise this function's actual timing - which is exactly how a real
-# bash bug (a fast-finishing background job's completion getting missed
-# by `wait` when a second background job is also outstanding, blocking
-# for the full deadline regardless - see the comment on the function
-# itself) shipped undetected. These run a real command instead, and
-# assert on wall-clock time to catch it directly. Each wraps the call in
-# its own function invoked via $(...), matching how every real caller
-# here uses it (unifi_fetch_cert_pin, etc. are always themselves called
-# through a command substitution) - the bug only reproduces in that exact
-# shape.
+# These run a real command and assert on wall-clock time - the bash bug
+# this function's shape avoids (see its comment) only reproduces with a
+# real job, called through $(...) like every real caller does.
 
 test_run_with_timeout_returns_promptly_for_a_fast_command() {
   local out start end elapsed
@@ -413,14 +408,9 @@ _fake_openssl_with_valid_cert() {
         fi
         ;;
       pkey) cat ;;
-      # dgst/base64 below drain their stdin (cat >/dev/null) before
-      # printing their canned output, same as the real openssl commands
-      # they stand in for always fully read stdin before producing
-      # output. Skipping that and just echoing a fixed value regardless
-      # of input starves the pipe: under zsh with pipefail, the upstream
-      # stage gets SIGPIPE writing into a reader that exited without
-      # consuming anything, which turns into a real (if spurious) 141
-      # failure for the whole pipeline.
+      # dgst/base64 must drain stdin (cat >/dev/null) like the real
+      # commands do - echoing without reading starves the pipe and turns
+      # into a spurious SIGPIPE/141 failure under zsh with pipefail.
       dgst) cat >/dev/null; printf 'FAKE_DIGEST_BYTES' ;;
       base64) cat >/dev/null; echo "tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=" ;;
       verify) return 0 ;;
@@ -606,6 +596,14 @@ test_fetch_cert_details_fails_cleanly_when_the_connection_never_completes() {
 # that must behave exactly like normal TLS verification would, just
 # reached through a different command (openssl verify) since curl's own
 # date checks are disabled by -k in pin mode.
+#
+# These need the real openssl CLI, so they skip where it is missing
+# (e.g. a stock Alpine container). CI always has openssl, so no coverage
+# is silently lost there.
+
+_skip_if_no_openssl() {
+  command -v openssl >/dev/null 2>&1
+}
 
 # _epoch_to_ca_date <epoch-seconds>: prints it in the "YYMMDDHHMMSSZ"
 # form (2-digit year) openssl ca's -startdate/-enddate take. GNU date
@@ -667,6 +665,7 @@ EOF
 }
 
 test_cert_pem_is_valid_now_true_for_a_currently_valid_cert() {
+  _skip_if_no_openssl || return 0
   local cert rc=0
   cert=$(_gen_cert_with_offset_days -1 30)
   _unifi_cert_pem_is_valid_now "$cert" || rc=$?
@@ -674,6 +673,7 @@ test_cert_pem_is_valid_now_true_for_a_currently_valid_cert() {
 }
 
 test_cert_pem_is_valid_now_false_for_an_expired_cert() {
+  _skip_if_no_openssl || return 0
   # Contract is "0 = valid, nonzero = invalid" - the if/else normalizes
   # whatever specific nonzero code `openssl verify` happens to use (2,
   # here) rather than asserting on that implementation detail.
@@ -684,6 +684,7 @@ test_cert_pem_is_valid_now_false_for_an_expired_cert() {
 }
 
 test_cert_pem_is_valid_now_false_for_a_not_yet_valid_cert() {
+  _skip_if_no_openssl || return 0
   local cert rc
   cert=$(_gen_cert_with_offset_days 10 20)
   if _unifi_cert_pem_is_valid_now "$cert"; then rc=0; else rc=1; fi
@@ -693,6 +694,7 @@ test_cert_pem_is_valid_now_false_for_a_not_yet_valid_cert() {
 # --- _unifi_check_pin_cert_validity ---------------------------------------
 
 test_check_pin_cert_validity_passes_for_a_currently_valid_cert() {
+  _skip_if_no_openssl || return 0
   local cert rc=0
   cert=$(_gen_cert_with_offset_days -1 30)
   _unifi_fetch_live_cert_pem() { printf '%s\n' "$cert"; }
@@ -704,6 +706,7 @@ test_check_pin_cert_validity_passes_for_a_currently_valid_cert() {
 }
 
 test_check_pin_cert_validity_fails_for_an_expired_cert() {
+  _skip_if_no_openssl || return 0
   local cert rc=0
   cert=$(_gen_cert_with_offset_days -10 -1)
   _unifi_fetch_live_cert_pem() { printf '%s\n' "$cert"; }
@@ -715,6 +718,7 @@ test_check_pin_cert_validity_fails_for_an_expired_cert() {
 }
 
 test_check_pin_cert_validity_fails_for_a_not_yet_valid_cert() {
+  _skip_if_no_openssl || return 0
   local cert rc=0
   cert=$(_gen_cert_with_offset_days 10 20)
   _unifi_fetch_live_cert_pem() { printf '%s\n' "$cert"; }
@@ -726,6 +730,7 @@ test_check_pin_cert_validity_fails_for_a_not_yet_valid_cert() {
 }
 
 test_check_pin_cert_validity_fails_when_the_cert_cannot_be_fetched() {
+  _skip_if_no_openssl || return 0
   _unifi_fetch_live_cert_pem() { return 1; }
   local output rc=0
   output=$(_unifi_check_pin_cert_validity "https://10.0.0.1" 2>&1) || rc=$?

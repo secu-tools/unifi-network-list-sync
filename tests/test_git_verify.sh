@@ -23,9 +23,11 @@ setup() {
   SEED_ROOT=$(mktemp -d)
   git init -q "$SEED_ROOT"
   git -C "$SEED_ROOT" checkout -q -b main
-  mkdir -p "$SEED_ROOT/lib" "$SEED_ROOT/tests"
+  mkdir -p "$SEED_ROOT/lib" "$SEED_ROOT/tests" "$SEED_ROOT/docs"
   printf '#!/bin/bash\necho original\n' > "$SEED_ROOT/sync_lists.sh"
   printf '#!/bin/bash\necho original\n' > "$SEED_ROOT/lib/helper.sh"
+  printf 'docs\n' > "$SEED_ROOT/README.md"
+  printf '{}\n' > "$SEED_ROOT/docs/example.json"
   git -C "$SEED_ROOT" -c user.email=t@t -c user.name=t add -A
   git -C "$SEED_ROOT" -c user.email=t@t -c user.name=t commit -q -m init
   git -C "$SEED_ROOT" push -q "$REMOTE_ROOT/repo.git" main
@@ -65,9 +67,20 @@ test_silent_when_clean_and_head_exists_on_remote() {
 }
 
 test_silent_on_detached_head_at_a_published_commit() {
-  # No branch/tag bookkeeping needed any more - a plain detached HEAD at
-  # a commit the remote actually has must still verify silently.
+  # Detached HEAD at a published commit must still verify silently.
   git -C "$GIT_ROOT" checkout -q --detach HEAD
+
+  local output
+  output=$(check_git_integrity "$GIT_ROOT" 2>&1)
+  assert_empty "$output"
+}
+
+test_silent_when_remote_has_moved_on_since_the_last_pull() {
+  # Being behind on a legitimate push must never warn - checks
+  # publication, not recency.
+  echo 'v2' >> "$SEED_ROOT/sync_lists.sh"
+  git -C "$SEED_ROOT" -c user.email=t@t -c user.name=t commit -q -am "newer, never pulled by GIT_ROOT"
+  git -C "$SEED_ROOT" push -q "$REMOTE_ROOT/repo.git" main
 
   local output
   output=$(check_git_integrity "$GIT_ROOT" 2>&1)
@@ -84,6 +97,133 @@ test_warns_on_uncommitted_local_change_without_touching_network() {
   assert_contains "$output" "[WARN]"
   assert_contains "$output" "uncommitted"
   assert_not_contains "$output" "remote"
+}
+
+test_warns_on_modified_tracked_non_sh_file() {
+  # Any tracked file counts, not just .sh.
+  echo 'tampered' >> "$GIT_ROOT/README.md"
+
+  local output
+  output=$(check_git_integrity "$GIT_ROOT" 2>&1)
+  assert_contains "$output" "[WARN]"
+  assert_contains "$output" "modified"
+}
+
+test_warns_on_untracked_sh_file() {
+  echo 'echo evil' > "$GIT_ROOT/evil.sh"
+  mkdir -p "$GIT_ROOT/dropped"
+  echo 'echo evil' > "$GIT_ROOT/dropped/nested.sh"
+
+  local output
+  output=$(check_git_integrity "$GIT_ROOT" 2>&1)
+  assert_contains "$output" "[WARN]"
+  assert_contains "$output" "Untracked"
+}
+
+test_silent_on_changes_under_config_and_docs() {
+  # config/ holds the user's real data and docs/ holds examples they are
+  # expected to edit or copy - nothing under either may ever warn, whether
+  # a tracked file was modified or a .sh file was added.
+  echo 'edited example' >> "$GIT_ROOT/docs/example.json"
+  echo 'echo snippet' > "$GIT_ROOT/docs/snippet.sh"
+  mkdir -p "$GIT_ROOT/config"
+  echo 'echo local helper' > "$GIT_ROOT/config/local.sh"
+
+  local output
+  output=$(check_git_integrity "$GIT_ROOT" 2>&1)
+  assert_empty "$output"
+}
+
+test_silent_on_untracked_non_sh_file() {
+  echo 'my notes' > "$GIT_ROOT/notes.txt"
+
+  local output
+  output=$(check_git_integrity "$GIT_ROOT" 2>&1)
+  assert_empty "$output"
+}
+
+test_skips_when_project_dir_is_inside_an_unrelated_repo() {
+  # Project unpacked inside an unrelated repo - git answers would
+  # describe the outer repo, not this one.
+  local outer output
+  outer=$(mktemp -d)
+  git init -q "$outer"
+  git -C "$outer" checkout -q -b main
+  git -C "$outer" remote add origin "$REMOTE_ROOT/repo.git"
+  echo 'outer file' > "$outer/outer.txt"
+  git -C "$outer" -c user.email=t@t -c user.name=t add -A
+  git -C "$outer" -c user.email=t@t -c user.name=t commit -q -m outer
+  mkdir -p "$outer/project"
+  echo 'echo hi' > "$outer/project/sync_lists.sh"
+
+  output=$(check_git_integrity "$outer/project" 2>&1)
+  assert_empty "$output"
+  rm -rf "$outer"
+}
+
+test_ignores_a_git_dir_inherited_from_the_environment() {
+  # A git hook exports GIT_DIR; a leak would run checks against SEED_ROOT
+  # instead of $root. Dirty SEED_ROOT so a leak would visibly warn.
+  echo 'dirty' >> "$SEED_ROOT/sync_lists.sh"
+
+  local output
+  output=$(GIT_DIR="$SEED_ROOT/.git" check_git_integrity "$GIT_ROOT" 2>&1)
+  assert_empty "$output"
+}
+
+test_skip_env_var_disables_the_check() {
+  echo 'echo tampered' >> "$GIT_ROOT/sync_lists.sh"
+
+  local output
+  output=$(GIT_VERIFY_SKIP=1 check_git_integrity "$GIT_ROOT" 2>&1)
+  assert_empty "$output"
+}
+
+test_silent_when_the_repo_itself_is_broken() {
+  # HEAD resolving to a nonexistent object - a broken repo, not tampering.
+  echo "0123456789abcdef0123456789abcdef01234567" > "$GIT_ROOT/.git/refs/heads/main"
+
+  local output
+  output=$(check_git_integrity "$GIT_ROOT" 2>&1)
+  assert_empty "$output"
+}
+
+test_skips_on_a_repo_with_no_commits_yet() {
+  # No commits yet - nothing to compare against, not even the stray .sh.
+  local fresh output
+  fresh=$(mktemp -d)
+  git init -q "$fresh"
+  git -C "$fresh" remote add origin "$REMOTE_ROOT/repo.git"
+  echo 'echo hi' > "$fresh/sync_lists.sh"
+
+  output=$(check_git_integrity "$fresh" 2>&1)
+  assert_empty "$output"
+  rm -rf "$fresh"
+}
+
+test_gv_git_clears_config_injected_via_the_environment() {
+  # GIT_CONFIG_COUNT/KEY_n/VALUE_n inject config (at the highest scope)
+  # into every git command - e.g. re-allowing the ext:: transport or
+  # defining a content filter. _gv_git must run git without them: asking
+  # git for the injected key through _gv_git must come back empty.
+  local output rc=0
+  output=$(GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0="gitverify.injected" \
+    GIT_CONFIG_VALUE_0="1" \
+    _gv_git -C "$GIT_ROOT" config gitverify.injected 2>/dev/null) || rc=$?
+  assert_empty "$output"
+}
+
+test_blocks_command_execution_via_a_doctored_origin_url() {
+  # git's ext:: remote helper treats the URL as a command line; the
+  # transport allowlist in _gv_git must keep it from ever executing.
+  local marker output
+  marker="$GIT_ROOT/marker.txt"
+  git -C "$GIT_ROOT" remote set-url origin "ext::touch $marker"
+
+  output=$(check_git_integrity "$GIT_ROOT" 2>&1)
+  assert_file_not_exists "$marker"
+  assert_contains "$output" "Could not reach git remote"
 }
 
 test_warns_on_local_commit_never_pushed() {
@@ -104,6 +244,35 @@ test_warns_when_remote_is_unreachable() {
   output=$(check_git_integrity "$GIT_ROOT" 2>&1)
   assert_contains "$output" "[WARN]"
   assert_contains "$output" "Could not reach git remote"
+}
+
+test_does_not_shallow_a_full_clone() {
+  # A full clone must never become shallow as a side effect of the check.
+  assert_eq "false" "$(git -C "$GIT_ROOT" rev-parse --is-shallow-repository)" "before check"
+
+  check_git_integrity "$GIT_ROOT" >/dev/null 2>&1
+
+  assert_eq "false" "$(git -C "$GIT_ROOT" rev-parse --is-shallow-repository)" "after check"
+}
+
+test_silent_and_stays_shallow_for_an_already_shallow_clone() {
+  # A shallow clone (README's own --depth 1 guidance) must still verify
+  # without being deepened.
+  local shallow_root
+  shallow_root=$(mktemp -d)
+  # file://, not a plain path: git silently ignores --depth for a plain
+  # local path clone.
+  git clone -q --depth 1 "file://$REMOTE_ROOT/repo.git" "$shallow_root"
+  git -C "$shallow_root" config user.email t@t
+  git -C "$shallow_root" config user.name t
+  assert_eq "true" "$(git -C "$shallow_root" rev-parse --is-shallow-repository)" "before check"
+
+  local output
+  output=$(check_git_integrity "$shallow_root" 2>&1)
+  assert_empty "$output"
+  assert_eq "true" "$(git -C "$shallow_root" rev-parse --is-shallow-repository)" "after check"
+
+  rm -rf "$shallow_root"
 }
 
 test_ignores_permission_only_difference() {

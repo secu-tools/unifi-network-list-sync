@@ -4,22 +4,15 @@
 #
 # Pure awk replacement for the old Python ipSort.py - no python dependency.
 #
-# Reads addresses/CIDRs (one per line) from stdin, and prints them
-# normalized, deduped, and sorted (IPv4 before IPv6, numeric order) to
-# stdout. Blank and comment ("#..." or ";..." - both are used as the
-# comment marker across real-world blocklists, e.g. FireHOL uses "#" while
-# Spamhaus's DROP/DROPv6 header and footer lines use ";") are silently
-# dropped. Any other
-# line that isn't a parsable IPv4/IPv6 address or CIDR is skipped and
-# reported in a summary warning on stderr (with a handful of sample lines),
-# so a malformed upstream blocklist is visible instead of silently losing
-# entries. Host bits are masked off (e.g. "10.1.2.3/24" -> "10.1.2.0/24"),
-# matching the previous tool's strict=False network normalization.
+# Reads addresses/CIDRs (one per line) from stdin and prints them
+# normalized, deduped, and sorted (IPv4 before IPv6, numeric order).
+# Blank and comment lines ("#..." or ";..." - real-world blocklists use
+# both markers) are dropped silently; any other unparsable line is
+# skipped and reported in a summary warning on stderr with sample lines.
+# Host bits are masked off ("10.1.2.3/24" -> "10.1.2.0/24").
 #
-# Note: IPv6 addresses are printed in fully-expanded form (e.g.
-# "2001:0db8:0000:0000:0000:0000:0000:0001") rather than RFC 5952 "::"
-# compressed form. This is functionally identical for UniFi/netfilter
-# purposes, just less compact to look at.
+# IPv6 is printed fully expanded rather than RFC 5952 "::" compressed -
+# functionally identical for UniFi/netfilter, just less compact.
 
 _IP_SORT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$_IP_SORT_LIB_DIR/shell_compat.sh"

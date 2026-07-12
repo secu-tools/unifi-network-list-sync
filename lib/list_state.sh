@@ -2,24 +2,13 @@
 # Copyright (c) 2026 Jack L. (Cpt-JackL) (https://jack-l.com)
 # SPDX-License-Identifier: MIT
 #
-# Persistent per-category sync state: a single small file
-# (config/.lists_state.json) recording, for each lists.json category,
-# just enough to tell a later run whether anything actually needs to be
-# re-fetched/re-processed/re-pushed - the source's url/preprocess/json_path
-# (so an edited config entry is never compared against a hash computed
-# under different extraction rules), the HTTP validators from the last
-# fetch (Last-Modified/ETag, for a conditional request), a content_hash of
-# the last processed (deduped, CIDR-merged) output, and when that was
-# recorded.
-#
-# Deliberately does NOT persist any list content, raw or processed: the
-# actual bytes are only ever needed for the duration of one run (see
-# lib/list_sync.sh's fetch_category_content), and can live in that run's
-# own temp directory. This file is the entire cross-run footprint.
-#
-# Not shared between concurrent runs - sync_lists.sh's run lock (see
-# lib/lock.sh) already ensures only one process touches this at a time, so
-# no extra locking is done here.
+# Persistent per-category sync state (config/.lists_state.json): for each
+# lists.json category, the source's url/preprocess/json_path (so an edited
+# entry is never compared against a hash computed under different rules),
+# the last fetch's Last-Modified/ETag, a content_hash of the last
+# processed output, and a timestamp. No list content is ever persisted -
+# this file is the entire cross-run footprint. No locking here:
+# sync_lists.sh's run lock already ensures one process at a time.
 
 _LIST_STATE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$_LIST_STATE_LIB_DIR/shell_compat.sh"
@@ -31,15 +20,12 @@ source "$_LIST_STATE_LIB_DIR/unifi_api.sh"
 _list_state_read() {
   local file="$1" out=""
   if [[ -f "$file" ]]; then
-    # The "|| true" matters under zsh: unlike bash, zsh applies "set -e" to
-    # commands inside a $(...) substitution, so a failing jq here would abort
-    # this function before the fallback below ever runs.
+    # "|| true": zsh (unlike bash) applies set -e inside $(...), which
+    # would abort before the fallback below.
     out=$(jq -c '.' "$file" 2>/dev/null) || true
   fi
-  # Some jq builds (seen on UniFi OS) exit 0 with empty stdout instead of
-  # failing on malformed JSON, since a bare "." never has to materialize an
-  # output for the corrupt value if nothing downstream demands one - so an
-  # empty result is treated as corrupt/missing too, not just a non-zero exit.
+  # Empty output is treated as corrupt too: some jq builds (seen on UniFi
+  # OS) exit 0 with empty stdout on malformed JSON.
   if [[ -n "$out" ]]; then
     printf '%s' "$out"
   else
@@ -58,11 +44,7 @@ _list_state_write() {
 }
 
 # list_state_set_entry <state_file> <category> <url> <preprocess> <json_path> <last_modified> <etag> <content_hash>
-# Writes (or overwrites) one category's recorded state: which source it
-# came from (so a later config edit is detected instead of compared
-# against a hash computed under different extraction rules), the HTTP
-# validators from the fetch that produced content_hash, and when this was
-# recorded.
+# Writes (or overwrites) one category's recorded state (see file header).
 list_state_set_entry() {
   local state_file="$1" category="$2" url="$3" preprocess="$4" json_path="$5"
   local lm="$6" etag="$7" hash="$8"
@@ -107,18 +89,15 @@ list_state_prune_orphans() {
 }
 
 # _list_state_fetch <url> <out_tmp> <headers_file> <verify_cert> [extra curl args...]
-# Thin wrapper around the actual curl invocation, factored out on its own
-# so tests can stub it (same pattern tests/test_list_sync.sh already uses
-# for unifi_create_firewall_group/unifi_replace_firewall_group) instead of
-# needing a real HTTP server - file:// URLs, used everywhere else in this
-# test suite, have no HTTP headers or status codes to speak of, so they
-# cannot exercise conditional-request behavior at all.
+# Thin wrapper around the curl invocation, factored out so tests can stub
+# it (file:// URLs have no HTTP headers/status codes, so they can't
+# exercise conditional-request behavior).
 #
-# Prints the HTTP status code on stdout (curl's own %{http_code}, which is
-# "000" if no response was received at all); returns curl's exit status.
-# curl hardening: redirects capped and restricted to http(s) - and, for a
-# https:// url, further restricted to https:// only on redirect - 100 MB
-# download cap, 5 retries. verify_cert (true/false/"system"/a sha256// pin
+# Prints the HTTP status code on stdout ("000" if no response at all);
+# returns curl's exit status.
+# curl hardening: TLS 1.2 minimum, redirects capped and restricted to
+# http(s) - and, for a https:// url, further restricted to https:// only
+# on redirect - 100 MB download cap, 5 retries. verify_cert (true/false/"system"/a sha256// pin
 # - same grammar as a site's, see lib/validate.sh) controls certificate
 # verification the same way it does for the UniFi API; a [WARN] is printed
 # when it leaves verification off.
@@ -136,19 +115,16 @@ _list_state_fetch() {
     tls_opts+=("$extra")
   done < <(_verify_cert_curl_opts "$verify_cert")
 
-  curl "$url" -o "$out_tmp" -D "$headers_file" -sfL \
+  curl "$url" -o "$out_tmp" -D "$headers_file" -sfL --tlsv1.2 \
     --connect-timeout 30 --max-time 180 --max-redirs 5 \
     --proto-redir "$proto_redir" --max-filesize 104857600 --retry 5 \
     "${tls_opts[@]}" \
     -w '%{http_code}' "$@"
 }
 
-# Strips a single trailing carriage return, if present. jq's output is
-# fed through `read`/command substitution in a few places below, and on
-# some platforms (e.g. jq.exe on Windows) that output is CRLF-terminated;
-# command substitution only strips the trailing "\n", leaving a stray
-# "\r" that would otherwise break exact filename/string comparisons.
-# Harmless everywhere else, where there is no "\r" to strip.
+# Strips a single trailing carriage return: jq.exe on Windows emits CRLF,
+# and command substitution only strips the "\n", breaking exact string
+# comparisons. Harmless where there is no "\r".
 _list_state_strip_cr() {
   local v="$1"
   echo "${v%$'\r'}"

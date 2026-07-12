@@ -25,6 +25,7 @@
 #   - Every value spliced into a URL path (site segment, group/device ids)
 #     is validated against a strict pattern first, whether it came from
 #     config or from an API response.
+#   - Every TLS connection requires TLS 1.2 or newer (--tlsv1.2).
 
 _UNIFI_API_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$_UNIFI_API_LIB_DIR/shell_compat.sh"
@@ -42,21 +43,18 @@ _unifi_is_object_id() {
 # text still reaches stderr, next to _unifi_report_tls_failure's [ERROR].
 _unifi_curl_opts() {
   local verify_cert="$1" extra
-  _UNIFI_CURL_OPTS=(-sS --connect-timeout 10 --max-time 60 --max-redirs 3)
+  _UNIFI_CURL_OPTS=(-sS --tlsv1.2 --connect-timeout 10 --max-time 60 --max-redirs 3)
   while IFS= read -r extra; do
     _UNIFI_CURL_OPTS+=("$extra")
   done < <(_verify_cert_curl_opts "$verify_cert")
 }
 
 # _verify_cert_curl_opts <verify_cert>
-# Prints the curl flags implementing verify_cert's three modes, one per
-# line: true/"system" -> nothing (normal verification); one or more
-# "sha256//" pins -> "-k" plus "--pinnedpubkey <pins>" (--pinnedpubkey
-# checks independently of chain-of-trust, so -k is still needed for a
-# self-signed cert to get that far); anything else (false/absent) -> "-k"
-# alone. Shared by _unifi_curl_opts (UniFi API calls) and
-# lib/list_sync.sh's fetch functions (list downloads) - same grammar,
-# different base curl flags around it.
+# Prints the curl flags for verify_cert's three modes, one per line:
+# true/"system" -> nothing; sha256// pins -> "-k --pinnedpubkey <pins>"
+# (--pinnedpubkey verifies independently of chain-of-trust; -k lets a
+# self-signed cert get that far); anything else -> "-k" alone. Shared
+# with lib/list_sync.sh's fetch functions.
 _verify_cert_curl_opts() {
   local verify_cert="$1"
   case "$verify_cert" in
@@ -142,11 +140,9 @@ _unifi_site_vars() {
 
 # _unifi_parse_hostport <host-url>
 # Splits a "https://host[:port]" or "https://[ipv6]:[port]" URL into
-# hostname and port, printed on two lines. Defaults the port to 443 when
-# absent. Strips any trailing path/query first - the host is usually
-# already bare (validated by lib/validate.sh's host pattern), but
-# unifi_resolve_final_url's output (curl's %{url_effective}) always
-# includes at least a trailing "/".
+# hostname and port, printed on two lines; port defaults to 443. Strips
+# any trailing path/query (unifi_resolve_final_url's output always has
+# at least a trailing "/").
 _unifi_parse_hostport() {
   local url="$1" rest host port
   rest="${url#*://}"
@@ -169,18 +165,12 @@ _unifi_parse_hostport() {
 }
 
 # _unifi_run_with_timeout <seconds> <outfile> <command...>
-# Runs a command with a hard wall-clock deadline, writing its stdout to
-# outfile. Reimplements GNU coreutils' `timeout` (stock macOS lacks it)
-# by polling rather than a second "watcher" background job racing a
-# `wait` on the first: that shape (two outstanding background jobs, one
-# `wait`ing on the other while a second is also live) hits a real bash
-# bug where a fast-finishing job's completion is missed and `wait` blocks
-# for the full deadline anyway - reliably, whenever this function's own
-# caller is itself running inside a $(...) subshell (exactly how every
-# caller here does use it). A single background job, polled with `kill
-# -0` instead of `wait`ing on it directly, sidesteps that entirely.
-# Always returns 0; callers judge success by whether outfile ended up
-# with anything in it.
+# Runs a command with a wall-clock deadline, writing its stdout to
+# outfile (stock macOS has no `timeout` binary). MUST stay a single
+# background job polled with `kill -0`: a second "watcher" job racing a
+# `wait` hits a bash bug that blocks for the full deadline when the
+# caller runs inside $(...) - as every caller here does. Always returns
+# 0; callers judge success by whether outfile has content.
 _unifi_run_with_timeout() {
   local secs="$1" outfile="$2"; shift 2
   ( "$@" < /dev/null > "$outfile" 2>/dev/null ) &
@@ -201,13 +191,10 @@ _unifi_run_with_timeout() {
 }
 
 # _unifi_fetch_live_cert_transcript <host-url> <out-file>
-# Connects to host-url live and writes openssl s_client's raw transcript
-# to out-file (the caller's to clean up) - the shared primitive behind
-# _unifi_fetch_live_cert_pem and unifi_fetch_cert_details below, so
-# neither has to duplicate the connect logic. Returns 1 if openssl is
-# missing or host-url can't be parsed; a failed/timed-out connection is
-# not itself a failure here - it just leaves out-file empty, same as
-# _unifi_run_with_timeout's own contract.
+# Connects live and writes openssl s_client's raw transcript to out-file
+# (the caller's to clean up). Returns 1 if openssl is missing or
+# host-url can't be parsed; a failed/timed-out connection just leaves
+# out-file empty.
 _unifi_fetch_live_cert_transcript() {
   local host_url="$1" out_file="$2" host port target
   command -v openssl >/dev/null 2>&1 || return 1
@@ -224,14 +211,9 @@ _unifi_fetch_live_cert_transcript() {
 }
 
 # _unifi_fetch_live_cert_pem <host-url>
-# Connects to host-url live and prints the PEM certificate it presents
-# right now. Prints nothing and returns 1 if openssl is missing, the
-# connection fails, or it doesn't complete within 10 seconds. Shared by
-# unifi_fetch_cert_pin and _unifi_check_pin_cert_validity below.
-# (unifi_fetch_cert_details, further down, needs both the cert and the
-# connection's "Verify return code" - it calls
-# _unifi_fetch_live_cert_transcript directly instead, so both come from
-# one connection rather than two.)
+# Connects live and prints the PEM certificate presented right now.
+# Prints nothing and returns 1 if openssl is missing, the connection
+# fails, or it takes over 10 seconds.
 _unifi_fetch_live_cert_pem() {
   local host_url="$1" out cert_pem
   out=$(mktemp) || return 1
@@ -299,26 +281,20 @@ _unifi_check_pin_cert_validity() {
 }
 
 # unifi_resolve_final_url <url>
-# Follows redirects (curl -L) and prints the number of redirects followed
-# and the final URL landed on, on two lines. Used by ./get_cert_pin.sh so
-# a http:// argument that a server upgrades to https:// via a real
-# redirect still gets pinned at the right place - curl does not preload
-# HSTS, so this only catches an actual redirect response, not a
-# browser-style implicit upgrade. Prints nothing and returns 1 if the
-# request could not be completed at all.
+# Follows redirects and prints the redirect count and final URL on two
+# lines, so ./get_cert_pin.sh pins wherever a http:// argument actually
+# lands. Prints nothing and returns 1 if the request fails entirely.
 unifi_resolve_final_url() {
   local url="$1" out
-  out=$(curl -sL -k -o /dev/null -w '%{num_redirects}\n%{url_effective}' \
+  out=$(curl -sL -k --tlsv1.2 -o /dev/null -w '%{num_redirects}\n%{url_effective}' \
     --connect-timeout 10 --max-time 20 --max-redirs 5 "$url" 2>/dev/null) || return 1
   [[ -z "$out" ]] && return 1
   printf '%s\n' "$out"
 }
 
 # _unifi_pin_matches_any <pin> <configured>: is pin one of configured's
-# ';'-separated sha256// entries? Used by ./get_cert_pin.sh to flag when a
-# freshly fetched pin differs from what's already configured for a site -
-# manual split rather than `read -ra`, which bash and zsh spell
-# differently (see lib/validate.sh).
+# ';'-separated entries? Manual split rather than `read -ra`, which bash
+# and zsh spell differently.
 _unifi_pin_matches_any() {
   local pin="$1" rest="$2" seg
   while [[ "$rest" == *";"* ]]; do
@@ -331,15 +307,11 @@ _unifi_pin_matches_any() {
 
 # unifi_fetch_cert_details <host-url>
 # Like unifi_fetch_cert_pin, but for ./get_cert_pin.sh's fuller output:
-# prints "subject=...", "issuer=...", "notAfter=...", "pin=sha256//...",
-# "valid=true"/"valid=false" (see _unifi_cert_pem_is_valid_now),
-# "trusted=true"/"trusted=false" (from the same connection's own "Verify
-# return code" - openssl's default verification against the system's CA
-# store, independent of curl's) on separate lines. One connection total -
-# calling _unifi_fetch_live_cert_transcript directly, rather than through
-# _unifi_fetch_live_cert_pem plus a second connection to also check trust,
-# matters here: a slow-to-answer controller makes that difference very
-# noticeable. Same failure modes as _unifi_fetch_live_cert_pem.
+# prints subject=/issuer=/notAfter=/pin=/valid=/trusted= lines
+# ("trusted" is the transcript's own "Verify return code" against the
+# system CA store). One connection total - a second one just to check
+# trust is noticeably slow against a slow controller. Same failure
+# modes as _unifi_fetch_live_cert_pem.
 unifi_fetch_cert_details() {
   local host_url="$1" out cert_pem pin subject issuer not_after valid trusted
   out=$(mktemp) || return 1

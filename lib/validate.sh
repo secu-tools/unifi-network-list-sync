@@ -18,12 +18,10 @@ _VALIDATE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$_VALIDATE_LIB_DIR/shell_compat.sh"
 
 # _validate_is_jq_error <captured-jq-output>
-# True if the given string is jq's own diagnostic output (e.g.
-# "jq: parse error: Invalid literal at line 1, column 7") rather than one of
-# this file's own validation messages. Needed because some jq builds (seen
-# on UniFi OS) print that message to stderr for malformed JSON but still
-# exit 0, so the exit status alone cannot be used to detect it. Safe because
-# none of this file's own messages are ever written to start with "jq: ".
+# True if the string is jq's own diagnostic ("jq: parse error: ...")
+# rather than one of this file's messages - some jq builds (seen on UniFi
+# OS) print it for malformed JSON but still exit 0. Safe because no
+# message in this file ever starts with "jq: ".
 _validate_is_jq_error() {
   case "$1" in
     "jq: "*) return 0 ;;
@@ -53,13 +51,9 @@ validate_preprocess_pipeline() {
     return 1
   fi
 
-  # Reject embedded newlines/carriage returns up front. The character-set
-  # check below is a grep, which anchors ^...$ per line: a multi-line value
-  # whose every line is individually in the allowed set would slip through
-  # it, and the pipe-splitting allowlist check only reads the first word of
-  # each segment - so "cat\ntouch /etc/passwd" would validate as "cat" yet
-  # run both commands once eval'd. A pipeline is always a single line, so
-  # anything with a newline in it is malformed (or an injection attempt).
+  # Reject embedded newlines/CRs up front: the grep below anchors ^...$
+  # per line, so "cat\ntouch /etc/passwd" would otherwise validate as
+  # "cat" yet run both commands once eval'd.
   case "$pipeline" in
     *$'\n'*|*$'\r'*)
       echo "must be a single line (contains a newline or carriage return)"
@@ -107,14 +101,10 @@ validate_site_json() {
     return 1
   fi
 
-  # No separate "jq empty" pre-check for JSON validity: some jq builds (seen
-  # on UniFi OS) don't reliably surface a parse error for a filter like
-  # "empty" or "." that never has to materialize a value from the (corrupt)
-  # input. The field-dereferencing filter below always does have to, so it
-  # reliably prints jq's own "jq: parse error: ..." message to stderr for
-  # malformed JSON - but on that same jq build the *exit status* still comes
-  # back 0, so it cannot be trusted either; _validate_is_jq_error below
-  # detects the message text instead (see its comment for more).
+  # No "jq empty" pre-check: some jq builds (seen on UniFi OS) surface a
+  # parse error only when a filter must materialize a value, and even then
+  # exit 0 - so both the exit status AND the message text are checked
+  # (see _validate_is_jq_error).
   local problems rc=0
   problems=$(jq -r '
     [

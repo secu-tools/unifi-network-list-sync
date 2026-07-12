@@ -3,28 +3,20 @@
 # SPDX-License-Identifier: MIT
 #
 # Registers already-existing UniFi firewall groups into a site's config
-# file, for admins who created the groups by hand (or with another tool)
-# before adopting this project - so sync_lists.sh recognizes them instead
-# of creating duplicates alongside them.
-#
-# For each category in config/lists.json, this scans the site's current
-# firewall groups (via get_firewall_groups.sh's own
-# unifi_list_firewall_groups) for names matching that category's
-# name_template and group_type - see lib/group_sync.sh's
-# scan_category_groups for the exact numbering/stopping rule. A category
-# with no matching groups at all is left untouched, so a naming mismatch
-# never wipes out whatever the site file already had registered.
+# file, so sync_lists.sh reuses groups created by hand (or by another
+# tool) instead of creating duplicates. For each category in
+# config/lists.json, scans the site's live firewall groups for names
+# matching that category's name_template and group_type (see
+# lib/group_sync.sh for the numbering/stopping rule); a category with no
+# match is left untouched.
 #
 # Usage: ./sync_groups.sh <site_name>
-#   site_name: "name" of a site from config/sites/*.json (e.g. "DreamMachine").
-#              Required - this only ever touches the one site you name,
-#              never every configured site, so a naming mismatch on one
-#              site can't silently change another.
+#   site_name: "name" of a site from config/sites/*.json. Required - only
+#              ever touches the one site you name.
 #
-# Safe to re-run any time: it only ever overwrites a category's group
-# registry with what it just found live on the controller. It never
-# creates, renames, or deletes a firewall group itself - that stays
-# sync_lists.sh's job.
+# Safe to re-run any time: only overwrites a category's group registry
+# with what is live on the controller; never creates, renames, or
+# deletes a firewall group itself.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
@@ -88,7 +80,10 @@ for (( i = 0; i < list_count; i++ )); do
     continue
   fi
 
-  set_category_groups "$site" "$category" "$matches"
+  if ! set_category_groups "$site" "$category" "$matches"; then
+    echo "[ERROR] Could not save '$category' groups to the site config file." >&2
+    exit 1
+  fi
   matched_categories=$((matched_categories + 1))
   echo "-- $display_name: registered $count group(s):"
   for (( j = 0; j < count; j++ )); do

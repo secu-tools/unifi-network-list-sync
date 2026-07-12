@@ -131,16 +131,10 @@ test_fetch_list_refuses_a_non_allowlisted_preprocess_command() {
 }
 
 test_fetch_list_preprocess_joins_tab_delimited_columns_into_cidrs() {
-  # Some tab-delimited feeds (e.g. DShield's block.txt: start<TAB>end<TAB>
-  # prefix<TAB>...) split the network and its prefix length across two
-  # columns instead of writing "ip/prefix" directly. Since the preprocess
-  # allowlist has no awk/sed, this is stitched back together with only
-  # cut and tr: "cut -f1,3" keeps columns 1 and 3 tab-separated, and
-  # "tr '<TAB>' '/'" turns that into "ip/prefix". A literal tab character
-  # is a valid preprocess pipeline character ([:blank:] - see
-  # validate_preprocess_pipeline) - config authors write it as a JSON
-  # "\t" escape, which jq decodes to a real tab before it ever reaches
-  # this pipeline.
+  # DShield's block.txt splits network and prefix across tab-separated
+  # columns; "cut -f1,3 | tr '<TAB>' '/'" stitches them into "ip/prefix"
+  # using only allowlisted filters (config authors write the tab as a
+  # JSON "\t" escape, decoded by jq before it reaches the pipeline).
   local out pp
   out="$TMP_DIR/out.txt"
   pp="cut -f1,3 | tr '$(printf '\t')' '/'"
@@ -406,6 +400,12 @@ test_fetch_list_passes_pinnedpubkey_for_a_sha256_pin() {
   local args
   args=$(_fetch_list_curl_args_for "https://example.com/list.txt" "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
   assert_contains "$args" $'\n--pinnedpubkey\nsha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n'
+}
+
+test_fetch_list_enforces_a_tls_1_2_minimum() {
+  local args
+  args=$(_fetch_list_curl_args_for "https://example.com/list.txt")
+  assert_contains "$args" $'\n--tlsv1.2\n'
 }
 
 test_fetch_list_warns_when_verify_cert_is_false() {
@@ -865,6 +865,17 @@ test_ensure_min_groups_does_not_persist_a_group_when_creation_fails() {
   ensure_min_groups "$site" cloudflare_ipv4 "Cloudflare IPv4" address-group 1 >/dev/null 2>&1 || rc=$?
   assert_status 1 "$rc"
   assert_eq "null" "$(jq -r '.groups.cloudflare_ipv4 // "null"' "$SITE_FILE")"
+}
+
+test_ensure_min_groups_fails_when_a_created_group_cannot_be_persisted() {
+  # The group already exists on the controller at this point; silently
+  # dropping its registration would make the next run create a duplicate.
+  append_group() { return 1; }
+  local site rc=0 output
+  site=$(_site_json)
+  output=$(ensure_min_groups "$site" cloudflare_ipv4 "Cloudflare IPv4" address-group 1 2>&1 >/dev/null) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "could not save it"
 }
 
 test_sync_list_category_does_not_persist_a_group_when_creation_fails() {

@@ -103,28 +103,17 @@ test_rejects_a_registered_group_with_a_malformed_group_id() {
   assert_contains "$output" "group_id"
 }
 
-test_rejects_a_non_boolean_verify_cert() {
-  echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "verify_cert": "false"}' > "$TMP_DIR/site.json"
-  local output rc=0
-  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
-  assert_status 1 "$rc"
-  assert_contains "$output" "verify_cert must be"
-}
-
-test_rejects_a_verify_cert_that_is_a_number() {
-  echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "verify_cert": 1}' > "$TMP_DIR/site.json"
-  local output rc=0
-  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
-  assert_status 1 "$rc"
-  assert_contains "$output" "verify_cert must be"
-}
-
-test_rejects_an_arbitrary_string_verify_cert() {
-  echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "verify_cert": "yes-please"}' > "$TMP_DIR/site.json"
-  local output rc=0
-  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
-  assert_status 1 "$rc"
-  assert_contains "$output" "verify_cert must be"
+test_rejects_a_verify_cert_that_is_not_a_boolean_system_or_pin() {
+  # The string "false" (not the boolean), a number, and free text must
+  # all be rejected - never silently coerced into some mode.
+  local bad rc output
+  for bad in '"false"' '1' '"yes-please"'; do
+    printf '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "verify_cert": %s}\n' "$bad" > "$TMP_DIR/site.json"
+    rc=0
+    output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
+    assert_status 1 "$rc" "verify_cert=$bad"
+    assert_contains "$output" "verify_cert must be" "verify_cert=$bad"
+  done
 }
 
 test_rejects_verify_cert_system_with_the_wrong_case() {
@@ -163,30 +152,21 @@ test_accepts_two_semicolon_separated_sha256_pins_as_verify_cert() {
   assert_status 0 "$rc"
 }
 
-test_rejects_a_pin_that_is_too_short_to_be_a_real_sha256_hash() {
-  echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "verify_cert": "sha256//tooshort="}' > "$TMP_DIR/site.json"
-  local output rc=0
-  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
-  assert_status 1 "$rc"
-  assert_contains "$output" "verify_cert must be"
-}
-
-test_rejects_a_pin_missing_its_base64_padding() {
-  # 43 chars with no trailing '=' - one short of a real 32-byte sha256
-  # digest's base64 encoding, which always pads to a multiple of 4.
-  echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "verify_cert": "sha256//tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDMx"}' > "$TMP_DIR/site.json"
-  local output rc=0
-  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
-  assert_status 1 "$rc"
-  assert_contains "$output" "verify_cert must be"
-}
-
-test_rejects_a_pin_with_a_trailing_semicolon() {
-  echo '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "verify_cert": "sha256//tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=;"}' > "$TMP_DIR/site.json"
-  local output rc=0
-  output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
-  assert_status 1 "$rc"
-  assert_contains "$output" "verify_cert must be"
+test_rejects_a_malformed_sha256_pin() {
+  # In order: too short to be a real sha256 digest; 43 chars but missing
+  # the trailing '=' base64 padding a 32-byte digest always has; a valid
+  # pin with a trailing ';' (an empty second pin).
+  local bad rc output
+  for bad in \
+    "sha256//tooshort=" \
+    "sha256//tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDMx" \
+    "sha256//tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=;"; do
+    printf '{"name": "X", "host": "https://10.0.0.1", "api_key": "k", "verify_cert": "%s"}\n' "$bad" > "$TMP_DIR/site.json"
+    rc=0
+    output=$(validate_site_json "$TMP_DIR/site.json" 2>&1) || rc=$?
+    assert_status 1 "$rc" "pin=$bad"
+    assert_contains "$output" "verify_cert must be" "pin=$bad"
+  done
 }
 
 test_accepts_a_missing_verify_cert() {

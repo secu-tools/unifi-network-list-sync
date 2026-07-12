@@ -63,14 +63,11 @@ _config_load_site_file() {
 }
 
 # Emits one compact JSON object per line, one per valid configured site.
-# Invalid site files are skipped with a warning on stderr rather than
-# aborting the whole run.
+# Invalid site files are skipped with a warning rather than aborting.
 #
-# Deliberately reads the file list via command substitution (fully
-# resolved before the loop starts) rather than `< <(process substitution)`:
-# a loop fed by process substitution that exits early (as get_site below
-# does) can leave the substitution's subshell alive holding stdout open,
-# which hangs the caller. Command substitution has no such subshell to leak.
+# Reads the file list via command substitution, not `< <(...)`: a loop
+# fed by process substitution that exits early can leave the subshell
+# alive holding stdout open, hanging the caller.
 list_sites() {
   local sites_dir="$1"
   local files file
@@ -85,14 +82,9 @@ list_sites() {
 # Looks up a site by its "name" field. With no site_name, returns the first
 # configured site (by filename order). Prints nothing if no site matches.
 #
-# Fully resolves list_sites into a variable first, then picks from that
-# in-memory - rather than looping over sites one file at a time with an
-# early `return` part-way through, or piping into an external `head`.
-# list_sites' own loop always reads to completion (see its comment), which
-# is the safer pattern; both an early `return` from a loop fed by a live
-# redirection, and piping a jq process into `head`, are known sources of
-# shell/fd oddities on some platforms. Using jq's own first(...) keeps the
-# whole selection inside a single jq invocation.
+# Resolves list_sites into a variable first, then selects in one jq
+# first(...) call - early returns from live-redirection loops and piping
+# jq into `head` are both known sources of fd oddities on some platforms.
 get_site() {
   local sites_dir="$1" site_name="$2"
   local all_sites
@@ -133,10 +125,8 @@ site_group_max_members() {
 # provisioned with - see sync_list_category.
 site_auto_expand_groups() {
   local site_json="$1"
-  # Not ".auto_expand_groups // false": jq's "//" falls through to the
-  # right-hand side for a JSON `false` too, same as null/missing - though
-  # with a "false" default that happens to still print "false" either way,
-  # has() is used anyway so this keeps working if the default ever changes.
+  # has() rather than "//": jq's "//" treats a JSON false like
+  # null/missing (see _unifi_site_vars in lib/unifi_api.sh).
   jq -r 'if has("auto_expand_groups") then .auto_expand_groups else false end' <<<"$site_json"
 }
 
@@ -203,10 +193,8 @@ resolve_site() {
   local existing site_name host api_key verify_cert segment
 
   host=$(jq -r '.host' <<<"$site_json")
-  # Not ".verify_cert // true": jq's "//" falls through to the right-hand
-  # side for a JSON `false` too, same as null/missing (see
-  # site_auto_expand_groups below for the same gotcha) - that would
-  # silently turn an explicit "verify_cert": false back into "true" here.
+  # has() rather than "//": jq's "//" treats a JSON false like
+  # null/missing (see _unifi_site_vars in lib/unifi_api.sh).
   verify_cert=$(jq -r 'if has("verify_cert") then .verify_cert else true end' <<<"$site_json")
   _unifi_warn_if_cert_unverified "$verify_cert" "$host"
   if [[ "$verify_cert" == sha256//* ]]; then

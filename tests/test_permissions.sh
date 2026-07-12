@@ -127,6 +127,79 @@ test_flags_wide_open_lib_directory_itself() {
   assert_contains "$output" "[WARN]"
 }
 
+test_flags_setuid_root_script() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  chmod 4755 "$PERM_ROOT/script.sh"
+
+  # Key tokens only, not the full formatted line - the setuid bit must be
+  # flagged and the suggested mode must have it cleared.
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_contains "$output" "script.sh"
+  assert_contains "$output" "4755"
+  assert_contains "$output" "expected 755"
+}
+
+test_flags_setuid_lib_script() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  chmod 4644 "$PERM_ROOT/lib/helper.sh"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_contains "$output" "helper.sh"
+  assert_contains "$output" "4644"
+  assert_contains "$output" "expected 644"
+}
+
+test_symlink_in_config_is_judged_by_its_target() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  # A symlink's own mode is 777 on Linux - only the 600 target matters.
+  ln -s site.json "$PERM_ROOT/config/sites/link.json"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_empty "$output"
+}
+
+test_flags_group_writable_git_metadata() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  mkdir -p "$PERM_ROOT/.git/hooks"
+  chmod 755 "$PERM_ROOT/.git"
+  chmod 775 "$PERM_ROOT/.git/hooks"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_contains "$output" ".git/hooks"
+}
+
+test_flags_group_writable_git_hook_file() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  mkdir -p "$PERM_ROOT/.git/hooks"
+  chmod 755 "$PERM_ROOT/.git" "$PERM_ROOT/.git/hooks"
+  echo '#!/bin/sh' > "$PERM_ROOT/.git/hooks/pre-commit"
+  chmod 775 "$PERM_ROOT/.git/hooks/pre-commit"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_contains "$output" ".git/hooks/pre-commit"
+}
+
+test_flags_group_writable_project_root_itself() {
+  _skip_if_no_posix_perms || return 0
+  _lock_down_baseline
+  chmod 775 "$PERM_ROOT"
+
+  local output
+  output=$(check_permissions "$PERM_ROOT" 2>&1)
+  assert_contains "$output" "$PERM_ROOT"
+  assert_contains "$output" "775"
+}
+
 test_ignores_logs_docs_and_github() {
   _skip_if_no_posix_perms || return 0
   _lock_down_baseline

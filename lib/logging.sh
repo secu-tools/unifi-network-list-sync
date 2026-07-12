@@ -2,15 +2,11 @@
 # Copyright (c) 2026 Jack L. (Cpt-JackL) (https://jack-l.com)
 # SPDX-License-Identifier: MIT
 #
-# Per-run log files for sync_lists.sh, configured via config/logging.json (see
-# lib/validate.sh for the schema). Falls back to built-in defaults if that
-# file is missing - logging is off by default (enabled: false), so a
-# missing logging.json means sync_lists.sh just writes to stdout/stderr as
-# usual. Each run gets its own timestamped file (<prefix>_<YYYYMMDD-HHMMSS>.log);
-# older files beyond keep_runs are deleted. The YYYYMMDD-HHMMSS timestamp
-# format is used because it sorts alphabetically in the same order as
-# chronologically, and avoids characters (like ":") that aren't safe in
-# filenames on Windows/NTFS.
+# Per-run log files for sync_lists.sh, configured via config/logging.json
+# (schema in lib/validate.sh; missing file = defaults, logging off). Each
+# run gets its own <prefix>_<YYYYMMDD-HHMMSS>.log; files beyond keep_runs
+# are deleted. That timestamp format sorts alphabetically =
+# chronologically and avoids ":" (unsafe on Windows/NTFS).
 
 _LOGGING_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 source "$_LOGGING_LIB_DIR/shell_compat.sh"

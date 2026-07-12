@@ -35,13 +35,9 @@ if ! command -v "$TEST_SHELL" >/dev/null 2>&1; then
   exit 1
 fi
 
-# Prints the names of the test_* functions defined in a test file, one per
-# line. This is a plain text scan of the file for top-level `test_foo() {`
-# definitions rather than sourcing the file and asking the shell what got
-# defined - every test in this suite is declared exactly that way, and a
-# static scan sidesteps needing a bash-vs-zsh way to list functions (zsh
-# has no `declare -F`; listing via its $functions array requires actually
-# sourcing everything first, which is unnecessary work here).
+# Prints the test_* function names defined in a test file, one per line.
+# A plain text scan rather than sourcing and asking the shell - zsh has
+# no `declare -F`, and every test here is declared as `test_foo() {`.
 _list_test_names() {
   grep -oE '^test_[A-Za-z0-9_]+\(\)' "$1" | sed -E 's/\(\)$//'
 }

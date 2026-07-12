@@ -8,11 +8,8 @@
 # behave; under bash they prove the same constructs still behave with the
 # compat layer loaded (i.e. it really is a no-op there).
 #
-# The *_under_zsh tests additionally spawn a real zsh when one is
-# installed (always on macOS; usually not in minimal Linux CI images or
-# Git-for-Windows), and skip silently when it is not - the macOS CI job
-# also runs this entire suite with TEST_SHELL=zsh, so zsh coverage does
-# not depend on these alone.
+# The *_under_real_zsh test additionally spawns a real zsh when one is
+# installed, and skips silently when not - see the comment on it below.
 
 source "$ROOT_DIR/lib/shell_compat.sh"
 
@@ -82,16 +79,13 @@ test_json_path_splitting_works_in_this_shell() {
   assert_contains "$filter" '.["c"]?'
 }
 
-# --- real-zsh spot checks (skipped when zsh is not installed) ---
-
-test_zsh_syntax_check_passes_for_every_script() {
-  _have_zsh || return 0
-  local f rc=0
-  while IFS= read -r f; do
-    zsh -n "$f" || { echo "    zsh -n failed for: $f" >&2; rc=1; }
-  done < <(find "$ROOT_DIR" -name '*.sh' -not -path "$ROOT_DIR/.git/*")
-  assert_status 0 "$rc"
-}
+# --- real-zsh spot check (skipped when zsh is not installed) ---
+#
+# One fast spot check only: full zsh coverage comes from running the
+# entire suite with TEST_SHELL=zsh (which CI does, along with zsh -n
+# syntax checks and running validate_config.sh under zsh directly - see
+# .github/workflows/ci.yml). This exists so a plain local `bash
+# tests/run_all.sh` still catches a gross zsh break without that.
 
 test_key_pipeline_functions_work_under_real_zsh() {
   _have_zsh || return 0
@@ -114,14 +108,4 @@ test_key_pipeline_functions_work_under_real_zsh() {
 
   out=$(zsh -c "source '$ROOT_DIR/lib/list_sync.sh'; _json_path_jq_filter 'prefixes.ip_prefix'")
   assert_contains "$out" '.["prefixes"]?' "json_path filter under zsh"
-}
-
-test_validate_config_runs_under_real_zsh() {
-  _have_zsh || return 0
-  # The full entry script, end to end, under zsh - validates the shipped
-  # example configs the same way CI's bash run does.
-  local output rc=0
-  output=$(cd "$ROOT_DIR" && zsh validate_config.sh 2>&1) || rc=$?
-  assert_status 0 "$rc"
-  assert_contains "$output" "lists.outgoing.example.json"
 }

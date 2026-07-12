@@ -90,12 +90,8 @@ if [[ -z "$details" ]]; then
   exit 1
 fi
 
-# sed rather than a `while IFS='=' read` loop: a value ending in "="
-# (guaranteed for "pin=sha256//...=", base64 padding) is indistinguishable
-# from a trailing empty field once IFS='=' has split it apart - some
-# `read` builds silently drop it instead of folding it back into the last
-# variable, quietly truncating exactly the value this script exists to
-# print correctly.
+# sed rather than `while IFS='=' read`: some `read` builds drop a
+# trailing "=" (base64 padding - exactly what every pin ends with).
 subject=$(echo "$details" | sed -n 's/^subject=//p')
 issuer=$(echo "$details" | sed -n 's/^issuer=//p')
 not_after=$(echo "$details" | sed -n 's/^notAfter=//p')

@@ -291,16 +291,13 @@ test_config_require_lists_file_exits_when_file_is_invalid() {
   assert_contains "$output" "must be an array"
 }
 
-test_config_require_lists_file_passes_for_the_shipped_lists_example_json() {
-  # config/lists.json is real, per-installation data (gitignored - see
-  # .gitignore) and never exists on a fresh checkout, so this exercises the
-  # same code path against the tracked example files instead.
+test_config_require_lists_file_passes_for_a_valid_file() {
+  # The shipped examples' own validity is test_validate.sh's job (and
+  # CI runs validate_config.sh directly); this only covers the wrapper's
+  # pass-through path - a valid file returns instead of exiting.
   local rc=0
   (config_require_lists_file "$ROOT_DIR/docs/examples/lists.outgoing.example.json") || rc=$?
-  assert_status 0 "$rc" "outgoing example"
-  rc=0
-  (config_require_lists_file "$ROOT_DIR/docs/examples/lists.incoming.example.json") || rc=$?
-  assert_status 0 "$rc" "incoming example"
+  assert_status 0 "$rc"
 }
 
 test_an_invalid_site_file_is_skipped_with_a_warning_not_fatal() {
