@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Check out repository
@@ -64,6 +64,33 @@ jobs:
       # zsh is macOS's default shell, and a common one on Linux too; the
       # same suite must pass under it on both.
       # (lib/shell_compat.sh is what makes the bash-first code portable.)
+      - name: Run test suite (zsh)
+        run: TEST_SHELL=zsh bash tests/run_all.sh
+
+      - name: Run entry scripts under zsh
+        run: zsh validate_config.sh
+
+  test-alpine:
+    runs-on: ubuntu-latest
+    container: alpine:latest
+    steps:
+      - name: Install dependencies
+        run: apk add --no-cache bash zsh curl jq git ca-certificates
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Show shell versions in use
+        run: |
+          bash --version | head -1
+          zsh --version
+
+      - name: Validate example/committed config files
+        run: bash validate_config.sh
+
+      - name: Run test suite (bash)
+        run: bash tests/run_all.sh
+
       - name: Run test suite (zsh)
         run: TEST_SHELL=zsh bash tests/run_all.sh
 
