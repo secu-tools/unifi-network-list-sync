@@ -4,14 +4,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master, dev]
   pull_request:
+    branches: [main, master, dev]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   test:
+    name: Test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -19,7 +22,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
@@ -71,6 +74,7 @@ jobs:
         run: zsh validate_config.sh
 
   test-alpine:
+    name: Test (alpine)
     runs-on: ubuntu-latest
     container: alpine:latest
     steps:
@@ -78,7 +82,7 @@ jobs:
         run: apk add --no-cache bash zsh curl jq git ca-certificates
 
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Show shell versions in use
         run: |
