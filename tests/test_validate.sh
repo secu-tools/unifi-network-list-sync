@@ -710,3 +710,15 @@ test_lists_config_rejects_a_multiline_preprocess() {
   assert_status 1 "$rc"
   assert_contains "$output" "preprocess"
 }
+
+test_rejects_empty_config_files() {
+  # jq runs no filter on an empty file and exits 0.
+  : > "$TMP_DIR/empty.json"
+  local fn output rc
+  for fn in validate_site_json validate_lists_json validate_logging_json; do
+    rc=0
+    output=$("$fn" "$TMP_DIR/empty.json" 2>&1) || rc=$?
+    assert_status 1 "$rc" "$fn"
+    assert_contains "$output" "exactly one JSON object" "$fn"
+  done
+}

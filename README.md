@@ -191,9 +191,11 @@ duplicates alongside them. See [sync_groups.sh](#scripts).
 
 - `true` / `"system"` / omitted (default) - normal verification against
   your system's CA store. Only works if the certificate is CA-trusted.
-- `false` - no TLS verification. Only allowed when `host`/`url` is
-  `http://` - config validation refuses `false` paired with `https://`,
-  and refuses anything but `false` paired with `http://`.
+- `false` - no verification. Required when `host`/`url` is `http://`.
+  Also accepted with `https://`, but **insecure**: the connection is
+  encrypted, but any certificate is accepted, so someone able to intercept
+  it can pose as the server and read the API key or alter a list. Each run
+  prints a `[WARN]`. Use a pin instead.
 - one or more `"sha256//<base64>"` pins, `;`-separated - **recommended**
   for a self-signed controller. Pins the public key (curl's
   `--pinnedpubkey`), which works with a self-signed certificate but still
@@ -406,7 +408,7 @@ This should not happen with the default `group_max_members` of 5000 -
 especially since lists are CIDR-compressed before upload. If you see it,
 you most likely raised `group_max_members` or your gateway is under
 memory pressure: set `group_max_members` back to 5000 (or lower), disable
-the largest lists, and re-run.
+the largest lists, and run `./sync_lists.sh --force`.
 </details>
 
 <details>
@@ -428,7 +430,7 @@ both, so this is the out-of-the-box behavior - see
 [Configuration](#configuration)). Rather than create more groups, the run
 keeps whichever entries already fit in the existing groups and drops the
 rest, logging how many. Set `auto_expand_groups: true` in **both** places
-to let it grow instead, then re-run.
+to let it grow instead, then run `./sync_lists.sh --force`.
 </details>
 
 <details>
@@ -485,8 +487,10 @@ content is ever kept, only these small validators/hashes.
 
 Safe to delete any time - the next run rebuilds it and re-syncs
 everything once, same as `--force` (see [Scripts](#scripts)). That is
-also how a newly added site, or one that missed an update, catches up
-immediately. It is git-ignored, same as the rest of `config/`.
+also how a newly added site catches up immediately. A site that missed an
+update (failed push, or a run limited to another site) needs neither: a
+source only counts as unchanged once every site has it. It is git-ignored,
+same as the rest of `config/`.
 </details>
 
 <details>

@@ -50,8 +50,8 @@ jobs:
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          # macOS's stock bash is 3.2, too old to test the bash code path -
-          # install a newer one and put it ahead of /bin on PATH.
+          # Test a current bash too, not just macOS's stock 3.2 (which has a
+          # step of its own below) - put it ahead of /bin on PATH.
           brew install bash curl jq shellcheck
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
 
@@ -80,6 +80,11 @@ jobs:
 
       - name: Run test suite (bash)
         run: bash tests/run_all.sh
+
+      # What the scripts' #!/bin/bash line selects on macOS.
+      - name: Run test suite (macOS stock bash)
+        if: runner.os == 'macOS'
+        run: PATH="/bin:$PATH" bash tests/run_all.sh
 
       # zsh is macOS's default shell, and a common one on Linux too; the
       # same suite must pass under it on both.

@@ -36,14 +36,22 @@ _GIT_VERIFY_EXCLUDES=(':(exclude)config' ':(exclude)docs')
 # git with repo-selection and config-injection env cleared and transports
 # pinned - see header. GIT_SSH*/GIT_PROXY_COMMAND stay: a user may need
 # them to reach an ssh origin, and they never affect what gets compared.
+# GIT_TERMINAL_PROMPT=0: an origin that wants a login must fail, not stop
+# every script at a username prompt.
 _gv_git() {
-  (
-    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-          GIT_COMMON_DIR GIT_ALTERNATE_OBJECT_DIRECTORIES \
-          GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM \
-          GIT_EXTERNAL_DIFF
-    GIT_ALLOW_PROTOCOL="file:git:http:https:ssh" git "$@"
-  )
+  ( _gv_git_exec "$@" )
+}
+
+# The body of _gv_git, replacing the current (sub)shell with git. Used
+# directly with _git_verify_run_with_timeout, whose kill then reaches git
+# itself rather than a wrapper shell that leaves git running.
+_gv_git_exec() {
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_COMMON_DIR GIT_ALTERNATE_OBJECT_DIRECTORIES \
+        GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM \
+        GIT_EXTERNAL_DIFF
+  export GIT_ALLOW_PROTOCOL="file:git:http:https:ssh" GIT_TERMINAL_PROMPT=0
+  exec git "$@"
 }
 
 # _git_verify_run_with_timeout <seconds> <command...>
@@ -136,7 +144,7 @@ check_git_integrity() {
   fi
 
   if _git_verify_run_with_timeout "$_GIT_VERIFY_FETCH_TIMEOUT" \
-       _gv_git --git-dir="$scratch_dir" fetch --quiet --depth 1 --no-tags "$remote_url" "$head_sha"; then
+       _gv_git_exec --git-dir="$scratch_dir" fetch --quiet --depth 1 --no-tags "$remote_url" "$head_sha"; then
     rm -rf "$scratch_dir"
     return 0
   fi
@@ -144,7 +152,7 @@ check_git_integrity() {
   # Fetch failed - probe whether the remote is just unreachable, or
   # reachable but genuinely doesn't have this commit.
   if _git_verify_run_with_timeout "$_GIT_VERIFY_FETCH_TIMEOUT" \
-       _gv_git --git-dir="$scratch_dir" ls-remote --exit-code "$remote_url"; then
+       _gv_git_exec --git-dir="$scratch_dir" ls-remote --exit-code "$remote_url"; then
     echo "[WARN] Local commit ${head_sha:0:12} not found on git remote - possible modification." >&2
     echo "[WARN] Check with: git -C \"$root\" log -1" >&2
   else

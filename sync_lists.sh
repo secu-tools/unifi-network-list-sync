@@ -90,18 +90,30 @@ config_require_lists_file "$LISTS_FILE"
 # Runs the actual sync. Its own function so it can run directly or
 # wrapped in the tee-to-logfile pipeline below.
 _run_sync() {
-  local lists_json list_count failures=0 matched_site=0
+  local lists_json list_count failures=0
   local site site_name i entry
+
+  # Work out which sites this run covers before fetching anything. A site
+  # file list_sites had to skip is a failed site, unless the run was
+  # limited to another one.
+  local sites site_file_count total_sites
+  sites=$(list_sites "$SITES_DIR")
+  site_file_count=$(_config_site_files "$SITES_DIR" | wc -l)
+  total_sites=$(jq -n --arg name "$SITE_NAME" \
+    '[inputs | select($name == "" or .name == $name)] | length' <<<"$sites")
+  if (( total_sites == 0 )); then
+    if [[ -n "$SITE_NAME" ]]; then
+      echo "[ERROR] No site named \"$SITE_NAME\" found in $SITES_DIR" >&2
+    else
+      echo "[ERROR] No valid site config in $SITES_DIR" >&2
+    fi
+    return 1
+  fi
+  [[ -z "$SITE_NAME" ]] && failures=$(( site_file_count - total_sites ))
 
   # Phase counter for the "=== [... (n/total)] ===" headers: the fetch
   # pass, then one phase per site this run actually touches.
-  local total_sites total_phases site_phase=1
-  if [[ -n "$SITE_NAME" ]]; then
-    total_sites=1
-  else
-    total_sites=$(list_sites "$SITES_DIR" | wc -l | tr -d '[:space:]')
-  fi
-  total_phases=$((total_sites + 1))
+  local total_phases=$((total_sites + 1)) site_phase=1
 
   lists_json=$(jq -c '.lists' "$LISTS_FILE")
   list_count=$(jq 'length' <<<"$lists_json")
@@ -109,6 +121,14 @@ _run_sync() {
   # Drop state for any category no longer referenced by lists.json, so the
   # state file doesn't grow unbounded as sources are added/removed.
   list_state_prune_orphans "$STATE_FILE" "$(jq -r '.[].category' <<<"$lists_json")"
+
+  # Fetching updates a run-scoped copy of the state. "Unchanged" on the
+  # next run must mean that every site already has the content, so a changed
+  # category loses its real entry before the first push and only gets the
+  # new one back once all sites are done (see the end of this function). A
+  # run that fails or is killed in between is simply redone by the next one.
+  local work_state="$RUN_TMP_DIR/lists_state.json"
+  [[ -f "$STATE_FILE" ]] && cp "$STATE_FILE" "$work_state"
 
   # Parse every list entry's fields once, up front - they never change
   # between sites.
@@ -124,9 +144,9 @@ _run_sync() {
     e_preprocess+=("$(jq -r '.preprocess // "cat"' <<<"$entry")")
     e_jsonpath+=("$(jq -r '.json_path // ""' <<<"$entry")")
     e_autoexpand+=("$(jq -r 'if has("auto_expand_groups") then (.auto_expand_groups | tostring) else "false" end' <<<"$entry")")
-    # has() rather than "//": jq's "//" treats a JSON false like
-    # null/missing (see _unifi_site_vars in lib/unifi_api.sh).
-    e_verifycert+=("$(jq -r 'if has("verify_cert") then .verify_cert else true end' <<<"$entry")")
+    # Not "//": jq's "//" treats a JSON false like null/missing (see
+    # _unifi_site_vars in lib/unifi_api.sh).
+    e_verifycert+=("$(jq -r 'if .verify_cert == null then true else .verify_cert end' <<<"$entry")")
   done
 
   # Fetch + process every category once, before touching any site. An
@@ -134,20 +154,31 @@ _run_sync() {
   # for every site and counted as a single failure.
   echo "=== [Fetching lists (1/$total_phases)] ==="
 
-  local -a e_outcome=() e_file=()
+  # e_settled: this content is what every site got last time (a --force
+  # re-push), so even a run limited to one site may record it again.
+  local -a e_outcome=() e_file=() e_settled=() e_pushed=()
   for (( i = 0; i < list_count; i++ )); do
     echo "-- ${e_display[$i]} --"
     local out_file rc=0
     out_file="$CONTENT_DIR/$(printf '%03d' "$i").list"
     fetch_category_content "${e_category[$i]}" "${e_url[$i]}" "${e_preprocess[$i]}" "${e_jsonpath[$i]}" \
-      "$STATE_FILE" "$FORCE" "$out_file" "$RAW_DIR" "${e_verifycert[$i]}" || rc=$?
+      "$work_state" "$FORCE" "$out_file" "$RAW_DIR" "${e_verifycert[$i]}" || rc=$?
+    e_pushed+=(1)
+    if [[ "$(list_state_content_hash "$STATE_FILE" "${e_category[$i]}")" \
+          == "$(list_state_content_hash "$work_state" "${e_category[$i]}")" ]]; then
+      e_settled+=(1)
+    else
+      e_settled+=(0)
+    fi
     case "$rc" in
       0)
+        list_state_delete_entry "$STATE_FILE" "${e_category[$i]}"
         echo "  fetched and processed"
         e_outcome+=("changed")
         e_file+=("$out_file")
         ;;
       2)
+        list_state_copy_entry "$work_state" "$STATE_FILE" "${e_category[$i]}"
         echo "  unchanged since last check - skipping apply"
         e_outcome+=("unchanged")
         e_file+=("")
@@ -160,18 +191,19 @@ _run_sync() {
     esac
   done
 
+  local unreached_sites=0
   while IFS= read -r site; do
     site_name=$(jq -r '.name' <<<"$site")
     if [[ -n "$SITE_NAME" && "$site_name" != "$SITE_NAME" ]]; then
       continue
     fi
-    matched_site=1
     site_phase=$((site_phase + 1))
     echo "=== [Site: $site_name ($site_phase/$total_phases)] ==="
 
     site=$(resolve_site "$site") || {
       echo "[ERROR] Skipping site $site_name" >&2
       failures=$((failures + 1))
+      unreached_sites=1
       continue
     }
 
@@ -179,14 +211,18 @@ _run_sync() {
       [[ "${e_outcome[$i]}" == "changed" ]] || continue
       echo "-- ${e_display[$i]} --"
       sync_list_category "$site" "${e_category[$i]}" "${e_template[$i]}" "${e_gtype[$i]}" "${e_min[$i]}" "${e_file[$i]}" "${e_autoexpand[$i]}" \
-        || failures=$((failures + 1))
+        || { failures=$((failures + 1)); e_pushed[$i]=0; }
     done
-  done < <(list_sites "$SITES_DIR")
+  done <<<"$sites"
 
-  if [[ -n "$SITE_NAME" && "$matched_site" -eq 0 ]]; then
-    echo "[ERROR] No site named \"$SITE_NAME\" found in $SITES_DIR" >&2
-    failures=$((failures + 1))
-  fi
+  # Record what is now in place everywhere (see work_state above).
+  for (( i = 0; i < list_count; i++ )); do
+    [[ "${e_outcome[$i]}" == "changed" && "${e_pushed[$i]}" == 1 ]] || continue
+    (( unreached_sites == 0 )) || continue
+    if (( total_sites == site_file_count )) || [[ "${e_settled[$i]}" == 1 ]]; then
+      list_state_copy_entry "$work_state" "$STATE_FILE" "${e_category[$i]}"
+    fi
+  done
 
   if (( failures > 0 )); then
     echo "[WARN] $failures list/site sync(s) failed this run - see messages above." >&2
@@ -203,7 +239,7 @@ if [[ "$LOG_ENABLED" == "true" ]]; then
   # The left side of the tee pipeline is a subshell, so _run_sync's exit
   # status comes out through a temp file. ("run_rc", not "status" - a
   # read-only special in zsh.)
-  STATUS_FILE=$(mktemp)
+  STATUS_FILE="$RUN_TMP_DIR/status"
   {
     echo "===== Sync run started: $(date '+%Y-%m-%d %H:%M:%S %z') ====="
     _run_sync

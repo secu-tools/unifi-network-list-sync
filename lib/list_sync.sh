@@ -94,8 +94,12 @@ _validate_extraction_spec() {
 # ignored entirely. Callers MUST call _validate_extraction_spec first -
 # this function does not re-validate, so it must never be reached with an
 # unvalidated spec.
+#
+# LC_ALL=C: feeds are bytes, not text in the user's locale. macOS's awk,
+# cut and tr abort on a single byte that is not valid UTF-8.
 _extract_and_normalize() {
   local url="$1" raw="$2" preprocess="$3" json_path="$4" out="$5"
+  local -x LC_ALL=C
   if [[ -n "$json_path" ]]; then
     local filter
     filter=$(_json_path_jq_filter "$json_path") || return 1
@@ -103,7 +107,8 @@ _extract_and_normalize() {
       echo "[WARN] json_path '$json_path' could not extract anything from: $url" >&2
       return 1
     fi
-  elif ! eval "$preprocess" < "$raw" | ip_sort | cidr_aggregate > "$out"; then
+  # 141 is SIGPIPE: a later "head" has read all it needs, not a failure.
+  elif ! { eval "$preprocess" || [[ $? -eq 141 ]]; } < "$raw" | ip_sort | cidr_aggregate > "$out"; then
     echo "[WARN] Preprocess pipeline failed for: $url" >&2
     return 1
   fi
@@ -117,46 +122,28 @@ _extract_and_normalize() {
 # the network - fetch_category_content below adds the skip-if-unchanged
 # layer on top.
 #
-# curl hardening: TLS 1.2 minimum, redirects are capped, and an https://
-# feed can't be redirected down to plaintext http. Download size is
-# capped at 100 MB, retries 5 times. verify_cert (default "true" - same
-# grammar as a site's, see lib/validate.sh) controls certificate
-# verification; a [WARN] is printed when it leaves verification off.
+# The download itself (curl hardening, retries, verify_cert handling) is
+# _list_state_fetch in lib/list_state.sh, shared with
+# fetch_category_content.
 fetch_list() {
   local url="$1" out="$2" preprocess="${3:-cat}" json_path="${4:-}"
   local verify_cert="${5:-true}"
-  local raw proto_redir
+  local raw rc=0
 
   if ! _validate_extraction_spec "$url" "$preprocess" "$json_path"; then
     return 1
   fi
 
-  case "$url" in
-    https://*) proto_redir="=https" ;;
-    *)         proto_redir="=https,http" ;;
-  esac
-  _verify_cert_is_off "$verify_cert" && echo "[WARN] TLS verification is OFF for $url." >&2
-
-  local -a tls_opts=() extra
-  while IFS= read -r extra; do
-    tls_opts+=("$extra")
-  done < <(_verify_cert_curl_opts "$verify_cert")
-
   raw=$(mktemp)
-  if ! curl "$url" -o "$raw" -sfL --tlsv1.2 --connect-timeout 30 --max-time 180 \
-       --max-redirs 5 --proto-redir "$proto_redir" --max-filesize 104857600 \
-       --retry 5 "${tls_opts[@]}"; then
+  if ! _list_state_fetch "$url" "$raw" /dev/null "$verify_cert" >/dev/null; then
     echo "[WARN] Unable to get list from: $url" >&2
     rm -f "$raw"
     return 1
   fi
 
-  if ! _extract_and_normalize "$url" "$raw" "$preprocess" "$json_path" "$out"; then
-    rm -f "$raw"
-    return 1
-  fi
+  _extract_and_normalize "$url" "$raw" "$preprocess" "$json_path" "$out" || rc=1
   rm -f "$raw"
-  return 0
+  return "$rc"
 }
 
 # --- fetch_category_content: once-per-run fetch, with skip-if-unchanged ---
@@ -172,18 +159,42 @@ fetch_list() {
 # Within one run, a URL shared by several categories (e.g. AWS's
 # ip-ranges.json) is fetched at most once - see _category_resolve_raw's
 # in-run memo.
-declare -gA _CATEGORY_URL_RAW=()
-declare -gA _CATEGORY_URL_UNCHANGED=()
-declare -gA _CATEGORY_URL_LM=()
-declare -gA _CATEGORY_URL_ETAG=()
+#
+# The memo is a set of parallel arrays, one slot per URL, rather than
+# associative arrays: macOS's stock bash 3.2 has none.
+_CATEGORY_URLS=()
+_CATEGORY_URL_RAW=()
+_CATEGORY_URL_UNCHANGED=()
+_CATEGORY_URL_LM=()
+_CATEGORY_URL_ETAG=()
 
 # Clears the in-run URL memo - only tests need this, to simulate a brand
 # new run within the same shell.
 _category_reset_url_memos() {
+  _CATEGORY_URLS=()
   _CATEGORY_URL_RAW=()
   _CATEGORY_URL_UNCHANGED=()
   _CATEGORY_URL_LM=()
   _CATEGORY_URL_ETAG=()
+}
+
+# _category_url_slot <url>
+# Sets _CATEGORY_URL_SLOT to url's index in the memo arrays, adding an
+# empty slot the first time a url is seen.
+_category_url_slot() {
+  local url="$1" i
+  for (( i = 0; i < ${#_CATEGORY_URLS[@]}; i++ )); do
+    if [[ "${_CATEGORY_URLS[$i]}" == "$url" ]]; then
+      _CATEGORY_URL_SLOT=$i
+      return 0
+    fi
+  done
+  _CATEGORY_URL_SLOT=$i
+  _CATEGORY_URLS+=("$url")
+  _CATEGORY_URL_RAW+=("")
+  _CATEGORY_URL_UNCHANGED+=("")
+  _CATEGORY_URL_LM+=("")
+  _CATEGORY_URL_ETAG+=("")
 }
 
 # _category_resolve_raw <url> <want_conditional> <last_modified> <etag> \
@@ -195,7 +206,8 @@ _category_reset_url_memos() {
 #
 # want_conditional=1 sends If-Modified-Since/If-None-Match - only a
 # conditional fetch can resolve to "unchanged", and only a conditional
-# caller may reuse an "unchanged" memo. A caller that must have real
+# caller with the same validators may reuse an "unchanged" memo (another
+# category's 304 says nothing about older content). A caller that must have real
 # content (want_conditional=0) performs one real fetch and upgrades the
 # memo for later categories sharing the url.
 _category_resolve_raw() {
@@ -205,15 +217,19 @@ _category_resolve_raw() {
   _RESOLVED_LM=""
   _RESOLVED_ETAG=""
 
-  if [[ -n "${_CATEGORY_URL_RAW[$url]:-}" ]]; then
+  local slot validators="$lm"$'\n'"$etag"
+  _category_url_slot "$url"
+  slot=$_CATEGORY_URL_SLOT
+
+  if [[ -n "${_CATEGORY_URL_RAW[$slot]}" ]]; then
     _RESOLVED_STATUS="raw"
-    _RESOLVED_RAW_FILE="${_CATEGORY_URL_RAW[$url]}"
-    _RESOLVED_LM="${_CATEGORY_URL_LM[$url]:-}"
-    _RESOLVED_ETAG="${_CATEGORY_URL_ETAG[$url]:-}"
+    _RESOLVED_RAW_FILE="${_CATEGORY_URL_RAW[$slot]}"
+    _RESOLVED_LM="${_CATEGORY_URL_LM[$slot]}"
+    _RESOLVED_ETAG="${_CATEGORY_URL_ETAG[$slot]}"
     return 0
   fi
 
-  if [[ "$want_conditional" == "1" && "${_CATEGORY_URL_UNCHANGED[$url]:-}" == "1" ]]; then
+  if [[ "$want_conditional" == "1" && "${_CATEGORY_URL_UNCHANGED[$slot]}" == "$validators" ]]; then
     _RESOLVED_STATUS="unchanged"
     return 0
   fi
@@ -221,14 +237,18 @@ _category_resolve_raw() {
   local tmp headers http_code fetch_rc
   mkdir -p "$raw_tmp_dir" 2>/dev/null
   tmp=$(mktemp "$raw_tmp_dir/raw_XXXXXX")
-  headers=$(mktemp)
+  headers=$(mktemp "$raw_tmp_dir/headers_XXXXXX")
 
   # "http_code"/"fetch_rc", not "status" (read-only special in zsh). The
   # ${arr[@]+...} spelling below avoids bash 4.3's unbound-variable error
   # on an empty array under set -u.
+  #
+  # If-Modified-Since is sent as a plain header, not with curl's -z: -z
+  # also makes curl compare dates itself and report 304 for a 200 whose
+  # Last-Modified is not newer, hiding a feed that was rolled back.
   local -a cond_args=()
   if [[ "$want_conditional" == "1" ]]; then
-    [[ -n "$lm" ]] && cond_args+=(-z "$lm")
+    [[ -n "$lm" ]] && cond_args+=(-H "If-Modified-Since: $lm")
     [[ -n "$etag" ]] && cond_args+=(-H "If-None-Match: $etag")
   fi
 
@@ -242,7 +262,7 @@ _category_resolve_raw() {
   if [[ "$http_code" == "304" ]]; then
     rm -f "$tmp" "$headers"
     _RESOLVED_STATUS="unchanged"
-    _CATEGORY_URL_UNCHANGED[$url]=1
+    _CATEGORY_URL_UNCHANGED[$slot]="$validators"
     return 0
   fi
 
@@ -251,15 +271,15 @@ _category_resolve_raw() {
     return 1
   fi
 
-  _CATEGORY_URL_LM[$url]=$(_list_state_header_value "last-modified" "$headers")
-  _CATEGORY_URL_ETAG[$url]=$(_list_state_header_value "etag" "$headers")
+  _RESOLVED_LM=$(_list_state_header_value "last-modified" "$headers")
+  _RESOLVED_ETAG=$(_list_state_header_value "etag" "$headers")
   rm -f "$headers"
 
-  _CATEGORY_URL_RAW[$url]="$tmp"
+  _CATEGORY_URL_RAW[$slot]="$tmp"
+  _CATEGORY_URL_LM[$slot]="$_RESOLVED_LM"
+  _CATEGORY_URL_ETAG[$slot]="$_RESOLVED_ETAG"
   _RESOLVED_STATUS="raw"
   _RESOLVED_RAW_FILE="$tmp"
-  _RESOLVED_LM="${_CATEGORY_URL_LM[$url]}"
-  _RESOLVED_ETAG="${_CATEGORY_URL_ETAG[$url]}"
   return 0
 }
 
@@ -275,6 +295,10 @@ _category_resolve_raw() {
 # force=1 bypasses the conditional request and the content-hash
 # comparison, but still records the resulting state so the next normal
 # run resumes the skip logic from there.
+#
+# The state recorded here says "processed", not "pushed": sync_lists.sh
+# passes a run-scoped copy and only carries an entry over to the real
+# state file once every site has the content.
 #
 # verify_cert (default "true" - same grammar as a site's) only applies
 # when a network fetch actually happens.
@@ -307,10 +331,7 @@ fetch_category_content() {
     fi
   fi
 
-  local want_conditional=0
-  [[ "$usable_entry" == "1" ]] && want_conditional=1
-
-  if ! _category_resolve_raw "$url" "$want_conditional" "$stored_lm" "$stored_etag" "$raw_tmp_dir" "$verify_cert"; then
+  if ! _category_resolve_raw "$url" "$usable_entry" "$stored_lm" "$stored_etag" "$raw_tmp_dir" "$verify_cert"; then
     echo "[WARN] Unable to get list from: $url" >&2
     return 1
   fi
@@ -327,14 +348,10 @@ fetch_category_content() {
   local new_hash
   new_hash=$(cksum < "$out_file")
 
-  if [[ "$force" != "1" && "$usable_entry" == "1" && "$new_hash" == "$stored_hash" ]]; then
-    list_state_set_entry "$state_file" "$category" "$url" "$preprocess" "$json_path" \
-      "$_RESOLVED_LM" "$_RESOLVED_ETAG" "$stored_hash"
-    return 2
-  fi
-
   list_state_set_entry "$state_file" "$category" "$url" "$preprocess" "$json_path" \
     "$_RESOLVED_LM" "$_RESOLVED_ETAG" "$new_hash"
+  # stored_hash is empty when forced or without a usable entry.
+  [[ "$new_hash" == "$stored_hash" ]] && return 2
   return 0
 }
 
@@ -472,7 +489,7 @@ sync_list_category() {
   (( raw_num_parts > raw_target )) && raw_target=$raw_num_parts
 
   local workdir
-  workdir=$(mktemp -d)
+  workdir=$(mktemp -d "${TMPDIR:-/tmp}/sync_lists.XXXXXX")
 
   local target=$raw_target
   if (( existing_count > 0 )); then
@@ -483,13 +500,10 @@ sync_list_category() {
       (( existing_count > capped_target )) && capped_target=$existing_count
       if (( raw_target > capped_target )); then
         local max_lines=$(( capped_target * group_max_members ))
-        if (( max_lines < total_lines )); then
-          echo "[WARN] '$category' needs more than its existing $existing_count group(s) to fit ($raw_num_parts needed) but auto-expansion is disabled for it (needs auto_expand_groups: true at both the site and list level); dropping $(( total_lines - max_lines )) entries beyond the existing capacity ($max_lines)." >&2
-          local truncated="$workdir/capped.list"
-          head -n "$max_lines" "$processed_file" > "$truncated"
-          processed_file="$truncated"
-          total_lines=$max_lines
-        fi
+        echo "[WARN] '$category' needs more than its existing $existing_count group(s) to fit ($raw_num_parts needed) but auto-expansion is disabled for it (needs auto_expand_groups: true at both the site and list level); dropping $(( total_lines - max_lines )) entries beyond the existing capacity ($max_lines)." >&2
+        local truncated="$workdir/capped.list"
+        head -n "$max_lines" "$processed_file" > "$truncated"
+        processed_file="$truncated"
         target=$capped_target
       fi
     fi
@@ -518,10 +532,11 @@ sync_list_category() {
   fi
 
   # ensure_min_groups may have just persisted new groups to the site's
-  # file - re-read it, or brand-new groups would never be pushed members.
+  # file - re-read them, or brand-new groups would never be pushed members.
+  # Only the groups: the file may lack the unifi_site resolved this run.
   local site_file
   site_file=$(jq -r '._file' <<<"$site_json")
-  site_json=$(jq -c --arg f "$site_file" '. + {_file: $f}' "$site_file")
+  site_json=$(jq -c --slurpfile saved "$site_file" '.groups = ($saved[0].groups // {})' <<<"$site_json")
 
   local groups_json group_count
   groups_json=$(get_category_groups "$site_json" "$category")

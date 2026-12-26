@@ -79,8 +79,9 @@ list_sites() {
   done <<<"$files"
 }
 
-# Looks up a site by its "name" field. With no site_name, returns the first
-# configured site (by filename order). Prints nothing if no site matches.
+# Looks up a site by its "name" field. Prints nothing if no site matches -
+# including an empty site_name (e.g. an unset variable in the caller's
+# command line), which must never select some site by itself.
 #
 # Resolves list_sites into a variable first, then selects in one jq
 # first(...) call - early returns from live-redirection loops and piping
@@ -91,11 +92,6 @@ get_site() {
 
   all_sites=$(list_sites "$sites_dir")
   [[ -z "$all_sites" ]] && return 0
-
-  if [[ -z "$site_name" ]]; then
-    jq -cn 'first(inputs)' <<<"$all_sites"
-    return 0
-  fi
 
   jq -cn --arg name "$site_name" 'first(inputs | select(.name == $name))' <<<"$all_sites"
 }
@@ -193,9 +189,9 @@ resolve_site() {
   local existing site_name host api_key verify_cert segment
 
   host=$(jq -r '.host' <<<"$site_json")
-  # has() rather than "//": jq's "//" treats a JSON false like
-  # null/missing (see _unifi_site_vars in lib/unifi_api.sh).
-  verify_cert=$(jq -r 'if has("verify_cert") then .verify_cert else true end' <<<"$site_json")
+  # Not "//": jq's "//" treats a JSON false like null/missing (see
+  # _unifi_site_vars in lib/unifi_api.sh).
+  verify_cert=$(jq -r 'if .verify_cert == null then true else .verify_cert end' <<<"$site_json")
   _unifi_warn_if_cert_unverified "$verify_cert" "$host"
   if [[ "$verify_cert" == sha256//* ]]; then
     _unifi_check_pin_cert_validity "$host" || return 1

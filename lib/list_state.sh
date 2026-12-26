@@ -65,6 +65,32 @@ list_state_set_entry() {
   _list_state_write "$state_file" "$state"
 }
 
+# list_state_delete_entry <state_file> <category>
+# Forgets one category, so the next run fetches and pushes it in full.
+list_state_delete_entry() {
+  local state_file="$1" category="$2" state
+  [[ -f "$state_file" ]] || return 0
+  state=$(_list_state_read "$state_file")
+  _list_state_write "$state_file" "$(jq -c --arg c "$category" 'del(.[$c])' <<<"$state")"
+}
+
+# list_state_copy_entry <from_state_file> <to_state_file> <category>
+# Copies one category's entry between state files, replacing whatever the
+# destination had for it. Does nothing if the source has no such entry.
+list_state_copy_entry() {
+  local from="$1" to="$2" category="$3" entry state
+  entry=$(_list_state_read "$from" | jq -c --arg c "$category" '.[$c] // empty')
+  [[ -z "$entry" ]] && return 0
+  state=$(_list_state_read "$to")
+  _list_state_write "$to" "$(jq -c --arg c "$category" --argjson e "$entry" '.[$c] = $e' <<<"$state")"
+}
+
+# list_state_content_hash <state_file> <category>
+# Prints the recorded content hash, or nothing if there is none.
+list_state_content_hash() {
+  _list_state_read "$1" | jq -r --arg c "$2" '.[$c].content_hash // empty'
+}
+
 # list_state_prune_orphans <state_file> <valid_categories_newline_separated>
 # Removes state entries for any category no longer defined in the current
 # config/lists.json, so the file does not grow unbounded as categories are
@@ -97,13 +123,19 @@ list_state_prune_orphans() {
 # returns curl's exit status.
 # curl hardening: TLS 1.2 minimum, redirects capped and restricted to
 # http(s) - and, for a https:// url, further restricted to https:// only
-# on redirect - 100 MB download cap, 5 retries. verify_cert (true/false/"system"/a sha256// pin
+# on redirect - 100 MB download cap. verify_cert (true/false/"system"/a sha256// pin
 # - same grammar as a site's, see lib/validate.sh) controls certificate
 # verification the same way it does for the UniFi API; a [WARN] is printed
 # when it leaves verification off.
+#
+# Retries are a loop here, not curl's --retry: curl 8.14.1 (shipped with
+# macOS) exits 0 with --retry even when the transfer failed, so a 404 or a
+# download cut off half way would pass for a complete list. Up to 5
+# retries, on the errors --retry considers transient. HTTP 429 is left out:
+# retrying within seconds is not what a rate-limiting provider asked for.
 _list_state_fetch() {
   local url="$1" out_tmp="$2" headers_file="$3" verify_cert="$4"; shift 4
-  local proto_redir
+  local proto_redir http_code rc attempt=0
   case "$url" in
     https://*) proto_redir="=https" ;;
     *)         proto_redir="=https,http" ;;
@@ -115,11 +147,25 @@ _list_state_fetch() {
     tls_opts+=("$extra")
   done < <(_verify_cert_curl_opts "$verify_cert")
 
-  curl "$url" -o "$out_tmp" -D "$headers_file" -sfL --tlsv1.2 \
-    --connect-timeout 30 --max-time 180 --max-redirs 5 \
-    --proto-redir "$proto_redir" --max-filesize 104857600 --retry 5 \
-    "${tls_opts[@]}" \
-    -w '%{http_code}' "$@"
+  # ${tls_opts[@]+...}: bash before 4.4 treats a plain expansion of an
+  # empty array as an unbound variable under set -u.
+  while :; do
+    rc=0
+    http_code=$(curl "$url" -o "$out_tmp" -D "$headers_file" -sfL --tlsv1.2 \
+      --connect-timeout 30 --max-time 180 --max-redirs 5 \
+      --proto-redir "$proto_redir" --max-filesize 104857600 \
+      ${tls_opts[@]+"${tls_opts[@]}"} \
+      -w '%{http_code}' "$@") || rc=$?
+    (( rc == 0 || attempt >= 5 )) && break
+    case "$rc:$http_code" in
+      5:*|6:*|28:*|22:408|22:500|22:502|22:503|22:504) ;;
+      *) break ;;
+    esac
+    sleep $(( 1 << attempt ))
+    attempt=$(( attempt + 1 ))
+  done
+  printf '%s' "$http_code"
+  return "$rc"
 }
 
 # Strips a single trailing carriage return: jq.exe on Windows emits CRLF,

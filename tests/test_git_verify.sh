@@ -297,3 +297,21 @@ test_runs_only_once_per_process_tree() {
   assert_contains "$first" "[WARN]"
   assert_empty "$second"
 }
+
+test_git_never_prompts_on_the_terminal() {
+  local seen
+  seen=$(_gv_git -c alias.seen='!echo "$GIT_TERMINAL_PROMPT"' seen)
+  assert_eq "0" "$seen"
+}
+
+test_a_timed_out_git_is_really_stopped() {
+  local pid_file rc=0
+  pid_file=$(mktemp)
+  # exec, so that the recorded pid is the process git was replaced with.
+  _slow() { exec bash -c 'echo $$ > "$1"; exec sleep 30' _ "$pid_file"; }
+  _git_verify_run_with_timeout 1 _slow || rc=$?
+  assert_status 1 "$rc"
+  if kill -0 "$(cat "$pid_file")" 2>/dev/null; then rc=alive; fi
+  rm -f "$pid_file"
+  assert_eq "1" "$rc"
+}

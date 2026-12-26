@@ -35,6 +35,50 @@ test_site_vars_defaults_verify_cert_to_true_when_absent() {
   assert_eq "true" "$_verify_cert"
 }
 
+test_site_vars_treats_a_null_verify_cert_as_not_set() {
+  # It must verify, like a missing one - not fall through to -k.
+  local _host _api_key _site _verify_cert
+  _unifi_site_vars '{"host":"https://10.0.0.1","api_key":"k","unifi_site":"default","verify_cert":null}'
+  assert_eq "true" "$_verify_cert"
+}
+
+test_requests_pass_the_api_key_through_a_pipe_not_a_file_or_argv() {
+  local log
+  log=$(mktemp)
+  curl() {
+    printf '%s\n' "$*" > "$log"
+    while [[ $# -gt 0 ]]; do
+      if [[ "$1" == "-K" ]]; then
+        [[ -f "$2" ]] && echo "regular file" >> "$log"
+        cat "$2" >> "$log"
+      fi
+      shift
+    done
+  }
+  unifi_list_devices '{"host":"https://10.0.0.1","api_key":"sekret","unifi_site":"default"}'
+  local argv rest
+  argv=$(sed -n '1p' "$log")
+  rest=$(sed -n '2,$p' "$log")
+  rm -f "$log"
+  assert_not_contains "$argv" "sekret"
+  assert_eq 'header = "X-API-KEY: sekret"' "$rest"
+}
+
+test_set_device_disabled_fails_when_the_controller_refuses() {
+  curl() { echo '{"meta":{"rc":"error","msg":"api.err.NoPermission"},"data":[]}'; }
+  local output rc=0
+  output=$(unifi_set_device_disabled "$(_fake_site_json)" "64f000000000000000000abc" true 2>&1) || rc=$?
+  assert_status 1 "$rc"
+  assert_contains "$output" "api.err.NoPermission"
+}
+
+test_set_device_disabled_succeeds_when_the_controller_accepts() {
+  curl() { echo '{"meta":{"rc":"ok"},"data":[]}'; }
+  local rc=0
+  unifi_set_device_disabled "$(_fake_site_json)" "64f000000000000000000abc" true >/dev/null || rc=$?
+  assert_status 0 "$rc"
+}
+
 test_create_firewall_group_detects_name_already_exists() {
   curl() { cat >/dev/null; echo '{"meta":{"rc":"error","msg":"api.err.NameAlreadyExists"},"data":[]}'; }
   local site output rc=0
@@ -401,6 +445,8 @@ _fake_openssl_with_valid_cert() {
           echo "subject=CN=controller.local"
         elif [[ "$*" == *-issuer* ]]; then
           echo "issuer=CN=controller.local"
+        elif [[ "$*" == *-startdate* ]]; then
+          printf 'notBefore=Jan  1 00:00:00 %s GMT\nnotAfter=Jan  1 00:00:00 %s GMT\n' 2020 2099
         elif [[ "$*" == *-enddate* ]]; then
           echo "notAfter=Jan  1 00:00:00 2099 GMT"
         else
@@ -413,19 +459,16 @@ _fake_openssl_with_valid_cert() {
       # into a spurious SIGPIPE/141 failure under zsh with pipefail.
       dgst) cat >/dev/null; printf 'FAKE_DIGEST_BYTES' ;;
       base64) cat >/dev/null; echo "tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=" ;;
-      verify) return 0 ;;
       *) command openssl "$@" ;;
     esac
   }
 }
 
-# Same as above, but the certificate is expired/not-yet-valid - only
-# "verify" (what _unifi_cert_pem_is_valid_now shells out to) differs.
+# Same as above, but the certificate is expired - only the dates differ.
 _fake_openssl_with_expired_cert() {
   _fake_openssl_with_valid_cert
   openssl() {
     case "$1" in
-      verify) return 1 ;;
       s_client) echo "-----BEGIN CERTIFICATE-----FAKE-----END CERTIFICATE-----" ;;
       x509)
         if [[ "$*" == *-pubkey* ]]; then
@@ -434,6 +477,8 @@ _fake_openssl_with_expired_cert() {
           echo "subject=CN=controller.local"
         elif [[ "$*" == *-issuer* ]]; then
           echo "issuer=CN=controller.local"
+        elif [[ "$*" == *-startdate* ]]; then
+          printf 'notBefore=Jan  1 00:00:00 %s GMT\nnotAfter=Jan  1 00:00:00 %s GMT\n' 2019 2020
         elif [[ "$*" == *-enddate* ]]; then
           echo "notAfter=Jan  1 00:00:00 2020 GMT"
         else
@@ -517,6 +562,8 @@ test_fetch_cert_details_reports_trusted_true_when_the_system_verifies_it() {
           echo "subject=CN=controller.local"
         elif [[ "$*" == *-issuer* ]]; then
           echo "issuer=CN=controller.local"
+        elif [[ "$*" == *-startdate* ]]; then
+          printf 'notBefore=Jan  1 00:00:00 %s GMT\nnotAfter=Jan  1 00:00:00 %s GMT\n' 2020 2099
         elif [[ "$*" == *-enddate* ]]; then
           echo "notAfter=Jan  1 00:00:00 2099 GMT"
         else
@@ -526,7 +573,6 @@ test_fetch_cert_details_reports_trusted_true_when_the_system_verifies_it() {
       pkey) cat ;;
       dgst) cat >/dev/null; printf 'FAKE_DIGEST_BYTES' ;;
       base64) cat >/dev/null; echo "tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=" ;;
-      verify) return 0 ;;
       *) command openssl "$@" ;;
     esac
   }
@@ -561,7 +607,6 @@ test_fetch_cert_details_opens_only_one_connection() {
       pkey) cat ;;
       dgst) cat >/dev/null; printf 'FAKE_DIGEST_BYTES' ;;
       base64) cat >/dev/null; echo "tdjz7o5j27MAN6uFM2/pKGMGSbSyBMSiSU1r5qw4JDM=" ;;
-      verify) return 0 ;;
       *) command openssl "$@" ;;
     esac
   }
@@ -591,11 +636,10 @@ test_fetch_cert_details_fails_cleanly_when_the_connection_never_completes() {
 
 # --- _unifi_cert_pem_is_valid_now: real certs, no stubbing ---------------
 #
-# Generated fresh (fast - EC keys) so these exercise the actual date-
-# validation openssl performs, not a canned answer - this is the part
-# that must behave exactly like normal TLS verification would, just
-# reached through a different command (openssl verify) since curl's own
-# date checks are disabled by -k in pin mode.
+# Generated fresh (fast - EC keys) so these exercise the dates the
+# installed openssl really prints, not a canned answer - this is the part
+# that must behave exactly like normal TLS verification would, since
+# curl's own date checks are disabled by -k in pin mode.
 #
 # These need the real openssl CLI, so they skip where it is missing
 # (e.g. a stock Alpine container). CI always has openssl, so no coverage
@@ -675,8 +719,7 @@ test_cert_pem_is_valid_now_true_for_a_currently_valid_cert() {
 test_cert_pem_is_valid_now_false_for_an_expired_cert() {
   _skip_if_no_openssl || return 0
   # Contract is "0 = valid, nonzero = invalid" - the if/else normalizes
-  # whatever specific nonzero code `openssl verify` happens to use (2,
-  # here) rather than asserting on that implementation detail.
+  # the specific nonzero code rather than asserting on it.
   local cert rc
   cert=$(_gen_cert_with_offset_days -10 -1)
   if _unifi_cert_pem_is_valid_now "$cert"; then rc=0; else rc=1; fi

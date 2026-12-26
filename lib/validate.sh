@@ -29,6 +29,16 @@ _validate_is_jq_error() {
   esac
 }
 
+# _validate_is_single_object <file>
+# Every config file is exactly one JSON object. An empty file needs this
+# check of its own: jq runs no filter for it and exits 0, which reads as
+# "no problems found".
+_validate_is_single_object() {
+  [[ "$(jq -r 'type' "$1" 2>/dev/null | tr -d '\r')" == "object" ]] && return 0
+  echo "[ERROR] $1 must contain exactly one JSON object (is the file empty?)" >&2
+  return 1
+}
+
 # Commands permitted inside a lists.json "preprocess" pipeline. This is a
 # deliberate allowlist of simple text filters that cannot execute other
 # programs. Notably excluded: awk and sed (both can spawn arbitrary
@@ -142,6 +152,8 @@ validate_site_json() {
     return 1
   fi
 
+  _validate_is_single_object "$file" || return 1
+
   if [[ -n "$problems" ]]; then
     echo "[ERROR] Invalid site config $file:" >&2
     while IFS= read -r p; do
@@ -186,6 +198,8 @@ validate_logging_json() {
     return 1
   fi
 
+  _validate_is_single_object "$file" || return 1
+
   if [[ -n "$problems" ]]; then
     echo "[ERROR] Invalid logging config $file:" >&2
     while IFS= read -r p; do
@@ -228,6 +242,8 @@ validate_lists_json() {
     echo "        - $top_problem" >&2
     return 1
   fi
+
+  _validate_is_single_object "$file" || return 1
 
   local count i entry_problems all_problems="" preprocess reason
   count=$(jq '.lists | length' "$file")
@@ -318,7 +334,7 @@ validate_lists_json() {
   local shared_url_problem
   shared_url_problem=$(jq -r '
     (.lists | group_by(.url) | .[] | select(length > 1) |
-      (map(if has("verify_cert") then .verify_cert else true end) | unique) as $vcs |
+      (map(if .verify_cert == null then true else .verify_cert end) | unique) as $vcs |
       select(($vcs | length) > 1) |
       "lists[] entries sharing url \(.[0].url) must all use the same verify_cert (the fetch is shared once)"
     )

@@ -28,6 +28,7 @@ source "$SCRIPT_DIR/lib/config.sh"
 source "$SCRIPT_DIR/lib/unifi_api.sh"
 source "$SCRIPT_DIR/lib/list_sync.sh"
 source "$SCRIPT_DIR/lib/group_sync.sh"
+source "$SCRIPT_DIR/lib/lock.sh"
 
 check_dependencies
 check_permissions "$SCRIPT_DIR"
@@ -44,6 +45,17 @@ LISTS_FILE="$SCRIPT_DIR/config/lists.json"
 config_require_sites_dir "$SITES_DIR"
 config_require_lists_file "$LISTS_FILE"
 
+# Same lock as sync_lists.sh: both rewrite the site's group registry.
+LOCK_DIR="$SCRIPT_DIR/.sync_lists.lock"
+if ! acquire_lock "$LOCK_DIR"; then
+  echo "[ERROR] A sync run appears to be in progress (lock: $LOCK_DIR). Try again when it has finished." >&2
+  exit 1
+fi
+trap 'release_lock "$LOCK_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
 site=$(get_site "$SITES_DIR" "$SITE_NAME")
 if [[ -z "$site" ]]; then
   echo "[ERROR] No site named \"$SITE_NAME\" found in $SITES_DIR" >&2
@@ -52,7 +64,9 @@ fi
 site=$(resolve_site "$site") || exit 1
 
 remote_groups_resp=$(unifi_list_firewall_groups "$site")
-remote_groups_data=$(jq -c '.data // empty' <<<"$remote_groups_resp" 2>/dev/null)
+# meta.rc too, not just .data: an error reply carries an empty data array,
+# which would read as "no group matched".
+remote_groups_data=$(jq -c 'if .meta.rc == "ok" then .data // empty else empty end' <<<"$remote_groups_resp" 2>/dev/null)
 if [[ -z "$remote_groups_data" ]]; then
   echo "[ERROR] Could not read firewall groups from the controller: ${remote_groups_resp:0:300}" >&2
   exit 1

@@ -46,10 +46,10 @@ test_list_sites_enumerates_only_real_files_in_filename_order() {
   assert_eq "Beta" "${lines[1]}"
 }
 
-test_get_site_with_no_name_returns_the_first_site() {
+test_get_site_with_an_empty_name_returns_nothing() {
   local output
-  output=$(get_site "$SITES_DIR" "" | jq -r '.name')
-  assert_eq "Alpha" "$output"
+  output=$(get_site "$SITES_DIR" "")
+  assert_empty "$output"
 }
 
 test_get_site_by_name_returns_the_matching_site() {

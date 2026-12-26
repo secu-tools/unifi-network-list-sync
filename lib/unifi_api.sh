@@ -12,16 +12,17 @@
 # internal site UUID.
 #
 # "verify_cert" (see lib/validate.sh for the grammar) is true/"system"/
-# absent (normal CA verification - the default), false (no verification;
-# only allowed when host is http://, checked at config-validation time),
+# absent (normal CA verification - the default), false (no verification:
+# required when host is http://, accepted but insecure with https://),
 # or one or more ';'-separated "sha256//<base64>" pins (curl
 # --pinnedpubkey; recommended for a self-signed controller - see
 # ./get_cert_pin.sh).
 #
 # Security notes:
-#   - The API key is passed to curl via a private temp config file (-K),
-#     never on the command line, so it can't be read out of the process
-#     list by other local users while a request is in flight.
+#   - The API key is passed to curl as a config file (-K) read from a
+#     pipe: never on the command line, where other local users could read
+#     it from the process list, and never on disk, where an interrupted
+#     run would leave it behind.
 #   - Every value spliced into a URL path (site segment, group/device ids)
 #     is validated against a strict pattern first, whether it came from
 #     config or from an API response.
@@ -102,19 +103,30 @@ _unifi_report_tls_failure() {
   esac
 }
 
-# Writes the API key header into a private temp file (mktemp creates files
-# mode 0600) and prints that file's path for use with curl's -K option.
-# The caller must rm -f the file once the request finishes. api_key is
+# _unifi_request <host> <api_key> <verify_cert> <method> <api_path> [curl args...]
+# One API call: prints the response body and returns curl's exit status,
+# after an [ERROR] for the TLS failures verify_cert can cause. A request
+# body is read from stdin when the caller passes "-d @-". api_key is
 # validated at config load (no quotes/backslashes/control characters - see
 # lib/validate.sh), so it cannot break out of the quoted config value.
-_unifi_auth_file() {
-  local api_key="$1" f
-  f=$(mktemp) || return 1
-  if ! printf 'header = "X-API-KEY: %s"\n' "$api_key" > "$f"; then
-    rm -f "$f"
-    return 1
-  fi
-  printf '%s\n' "$f"
+_unifi_request() {
+  local host="$1" api_key="$2" verify_cert="$3" method="$4" api_path="$5" rc=0
+  shift 5
+  _unifi_curl_opts "$verify_cert"
+  curl "${_UNIFI_CURL_OPTS[@]}" -K <(printf 'header = "X-API-KEY: %s"\n' "$api_key") \
+    -X "$method" "$host/proxy/network$api_path" -H "Accept: application/json" "$@" || rc=$?
+  _unifi_report_tls_failure "$rc" "$host" || true
+  return "$rc"
+}
+
+# _unifi_site_request <site_json> <method> <site_path> [curl args...]
+# _unifi_request for a path below the site's own /api/s/<site>.
+_unifi_site_request() {
+  local site_json="$1" method="$2" site_path="$3"
+  local _host _api_key _site _verify_cert
+  shift 3
+  _unifi_site_vars "$site_json"
+  _unifi_request "$_host" "$_api_key" "$_verify_cert" "$method" "/api/s/$_site$site_path" "$@"
 }
 
 # Reads host/api_key/unifi_site/verify_cert out of a site JSON object into
@@ -127,7 +139,8 @@ _unifi_site_vars() {
   # Not ".verify_cert // true": jq's "//" falls through to the right-hand
   # side for a JSON `false` too, same as null/missing - that would
   # silently turn an explicit "verify_cert": false back into "true" here.
-  _verify_cert=$(jq -r 'if has("verify_cert") then .verify_cert else true end' <<<"$site_json")
+  # An explicit null means "not set", so it must verify like a missing one.
+  _verify_cert=$(jq -r 'if .verify_cert == null then true else .verify_cert end' <<<"$site_json")
 }
 
 # --- Certificate pin discovery (trust-on-first-use) --------------------
@@ -224,6 +237,18 @@ _unifi_fetch_live_cert_pem() {
   printf '%s\n' "$cert_pem"
 }
 
+# _unifi_pin_from_pem <cert-pem>
+# Prints the certificate's public key pin as "sha256//<base64>".
+_unifi_pin_from_pem() {
+  local digest
+  digest=$(openssl x509 -pubkey -noout <<<"$1" 2>/dev/null \
+           | openssl pkey -pubin -outform der 2>/dev/null \
+           | openssl dgst -sha256 -binary 2>/dev/null \
+           | openssl base64 -A 2>/dev/null) || true
+  [[ -z "$digest" ]] && return 1
+  printf 'sha256//%s\n' "$digest"
+}
+
 # unifi_fetch_cert_pin <host-url>
 # Prints host-url's current certificate as a "sha256//<base64>" pin
 # (curl --pinnedpubkey format). Same failure modes as
@@ -232,28 +257,34 @@ unifi_fetch_cert_pin() {
   local host_url="$1" cert_pem pin
   cert_pem=$(_unifi_fetch_live_cert_pem "$host_url") || return 1
 
-  pin=$(openssl x509 -pubkey -noout <<<"$cert_pem" 2>/dev/null \
-        | openssl pkey -pubin -outform der 2>/dev/null \
-        | openssl dgst -sha256 -binary 2>/dev/null \
-        | openssl base64 -A 2>/dev/null) || true
-  [[ -z "$pin" ]] && return 1
-  printf 'sha256//%s\n' "$pin"
+  pin=$(_unifi_pin_from_pem "$cert_pem") || return 1
+  printf '%s\n' "$pin"
 }
 
 # _unifi_cert_pem_is_valid_now <cert-pem>
 # True if cert-pem is currently within its validity window (not expired,
-# not yet valid) - checked via openssl's own X.509 date validation
-# (openssl verify), not curl's: curl's own date checks are disabled by -k
-# in pin mode (see _unifi_curl_opts), so without this, an expired-but-
-# correctly-pinned certificate would be accepted forever.
+# not yet valid). curl's own date checks are disabled by -k in pin mode
+# (see _unifi_curl_opts), so without this, an expired-but-correctly-pinned
+# certificate would be accepted forever. Compares the dates itself rather
+# than using "openssl verify": that needs -partial_chain for a pinned
+# non-CA certificate, which macOS's LibreSSL does not have. Unreadable
+# dates count as not valid.
 _unifi_cert_pem_is_valid_now() {
-  local cert_pem="$1" cert_file rc
-  cert_file=$(mktemp) || return 1
-  printf '%s\n' "$cert_pem" > "$cert_file"
-  openssl verify -CAfile "$cert_file" -partial_chain "$cert_file" >/dev/null 2>&1
-  rc=$?
-  rm -f "$cert_file"
-  return "$rc"
+  openssl x509 -noout -startdate -enddate <<<"$1" 2>/dev/null \
+    | awk -v now="$(date -u '+%Y%m%d%H%M%S')" '
+        # "notBefore=Jul  7 14:28:48 2026 GMT" -> 20260707142848
+        {
+          split($0, kv, "=")
+          split(kv[2], d, " ")
+          month = (index("JanFebMarAprMayJunJulAugSepOctNovDec", d[1]) + 2) / 3
+          gsub(/:/, "", d[3])
+          when[kv[1]] = sprintf("%04d%02d%02d%06d", d[4], month, d[2], d[3]) + 0
+        }
+        END {
+          from = when["notBefore"]; to = when["notAfter"]
+          exit !(from > 0 && to > 0 && from <= now + 0 && now + 0 <= to)
+        }
+      '
 }
 
 # _unifi_check_pin_cert_validity <host>
@@ -325,11 +356,7 @@ unifi_fetch_cert_details() {
   subject=$(openssl x509 -subject -noout <<<"$cert_pem" 2>/dev/null | sed 's/^subject=//') || true
   issuer=$(openssl x509 -issuer -noout <<<"$cert_pem" 2>/dev/null | sed 's/^issuer=//') || true
   not_after=$(openssl x509 -enddate -noout <<<"$cert_pem" 2>/dev/null | sed 's/^notAfter=//') || true
-  pin=$(openssl x509 -pubkey -noout <<<"$cert_pem" 2>/dev/null \
-        | openssl pkey -pubin -outform der 2>/dev/null \
-        | openssl dgst -sha256 -binary 2>/dev/null \
-        | openssl base64 -A 2>/dev/null) || true
-  [[ -z "$pin" ]] && return 1
+  pin=$(_unifi_pin_from_pem "$cert_pem") || return 1
 
   valid=false
   _unifi_cert_pem_is_valid_now "$cert_pem" && valid=true
@@ -337,7 +364,7 @@ unifi_fetch_cert_details() {
   printf 'subject=%s\n' "$subject"
   printf 'issuer=%s\n' "$issuer"
   printf 'notAfter=%s\n' "$not_after"
-  printf 'pin=sha256//%s\n' "$pin"
+  printf 'pin=%s\n' "$pin"
   printf 'valid=%s\n' "$valid"
   printf 'trusted=%s\n' "$trusted"
 }
@@ -368,15 +395,10 @@ _unifi_warn_if_cert_unverified() {
 # resolved.
 unifi_resolve_site_segment() {
   local host="$1" api_key="$2" verify_cert="$3" display_name="$4"
-  local resp segment auth curl_rc
-  _unifi_curl_opts "$verify_cert"
-  auth=$(_unifi_auth_file "$api_key") || return 1
-  resp=$(curl "${_UNIFI_CURL_OPTS[@]}" -K "$auth" \
-    -X GET "$host/proxy/network/api/self/sites" \
-    -H "Accept: application/json")
-  curl_rc=$?
-  rm -f "$auth"
-  _unifi_report_tls_failure "$curl_rc" "$host" && : || return 1
+  local resp segment curl_rc=0
+  resp=$(_unifi_request "$host" "$api_key" "$verify_cert" GET "/api/self/sites") || curl_rc=$?
+  # 60/90: the TLS failures _unifi_request has already explained.
+  case "$curl_rc" in 60|90) return 1 ;; esac
   segment=$(jq -r --arg name "$display_name" \
     '[.data[] | select(.desc == $name or .name == $name)][0].name // empty' <<<"$resp" 2>/dev/null)
   if [[ -z "$segment" ]]; then
@@ -391,23 +413,14 @@ unifi_resolve_site_segment() {
 }
 
 unifi_list_devices() {
-  local site_json="$1"
-  local _host _api_key _site _verify_cert auth rc
-  _unifi_site_vars "$site_json"
-  _unifi_curl_opts "$_verify_cert"
-  auth=$(_unifi_auth_file "$_api_key") || return 1
-  curl "${_UNIFI_CURL_OPTS[@]}" -K "$auth" \
-    -X GET "$_host/proxy/network/api/s/$_site/stat/device" \
-    -H "Accept: application/json"
-  rc=$?
-  rm -f "$auth"
-  _unifi_report_tls_failure "$rc" "$_host"
-  return "$rc"
+  _unifi_site_request "$1" GET "/stat/device"
 }
 
+# Prints the API's response. Fails if the controller did not accept the
+# change, not just if the request could not be sent.
 unifi_set_device_disabled() {
   local site_json="$1" device_id="$2" disabled="$3"
-  local _host _api_key _site _verify_cert auth rc
+  local resp rc=0
   if ! _unifi_is_object_id "$device_id"; then
     echo "[ERROR] '$device_id' is not a valid UniFi device id (expected 24 hex characters)" >&2
     return 1
@@ -416,32 +429,18 @@ unifi_set_device_disabled() {
     echo "[ERROR] disabled must be 'true' or 'false', got: $disabled" >&2
     return 1
   fi
-  _unifi_site_vars "$site_json"
-  _unifi_curl_opts "$_verify_cert"
-  auth=$(_unifi_auth_file "$_api_key") || return 1
-  curl "${_UNIFI_CURL_OPTS[@]}" -K "$auth" \
-    -X PUT "$_host/proxy/network/api/s/$_site/rest/device/$device_id" \
-    -H "Accept: application/json" \
-    -d "{\"disabled\": $disabled}"
-  rc=$?
-  rm -f "$auth"
-  _unifi_report_tls_failure "$rc" "$_host"
-  return "$rc"
+  resp=$(_unifi_site_request "$site_json" PUT "/rest/device/$device_id" \
+    -d "{\"disabled\": $disabled}") || rc=$?
+  printf '%s\n' "$resp"
+  (( rc != 0 )) && return "$rc"
+  if [[ "$(jq -r '.meta.rc // "unknown"' <<<"$resp" 2>/dev/null)" != "ok" ]]; then
+    echo "[ERROR] The controller did not accept the change to device '$device_id'." >&2
+    return 1
+  fi
 }
 
 unifi_list_firewall_groups() {
-  local site_json="$1"
-  local _host _api_key _site _verify_cert auth rc
-  _unifi_site_vars "$site_json"
-  _unifi_curl_opts "$_verify_cert"
-  auth=$(_unifi_auth_file "$_api_key") || return 1
-  curl "${_UNIFI_CURL_OPTS[@]}" -K "$auth" \
-    -X GET "$_host/proxy/network/api/s/$_site/rest/firewallgroup" \
-    -H "Accept: application/json"
-  rc=$?
-  rm -f "$auth"
-  _unifi_report_tls_failure "$rc" "$_host"
-  return "$rc"
+  _unifi_site_request "$1" GET "/rest/firewallgroup"
 }
 
 # Creates a new (empty) firewall group and prints its new group_id.
@@ -452,19 +451,12 @@ unifi_list_firewall_groups() {
 # doesn't carry a well-formed id is treated as a failure, never persisted.
 unifi_create_firewall_group() {
   local site_json="$1" name="$2" group_type="$3"
-  local _host _api_key _site _verify_cert resp gid msg auth curl_rc
-  _unifi_site_vars "$site_json"
-  _unifi_curl_opts "$_verify_cert"
-  auth=$(_unifi_auth_file "$_api_key") || return 1
+  local resp gid msg curl_rc=0
   resp=$(jq -n --arg name "$name" --arg type "$group_type" \
            '{name: $name, group_type: $type, group_members: []}' \
-         | curl "${_UNIFI_CURL_OPTS[@]}" -K "$auth" \
-             -X POST "$_host/proxy/network/api/s/$_site/rest/firewallgroup" \
-             -H "Content-Type: application/json" -H "Accept: application/json" \
-             -d @-)
-  curl_rc=$?
-  rm -f "$auth"
-  _unifi_report_tls_failure "$curl_rc" "$_host" && : || return 1
+         | _unifi_site_request "$site_json" POST "/rest/firewallgroup" \
+             -H "Content-Type: application/json" -d @-) || curl_rc=$?
+  case "$curl_rc" in 60|90) return 1 ;; esac
   gid=$(jq -r '.data[0]._id // empty' <<<"$resp" 2>/dev/null)
   if [[ -z "$gid" ]]; then
     msg=$(jq -r '.meta.msg // empty' <<<"$resp" 2>/dev/null)
@@ -489,23 +481,16 @@ unifi_create_firewall_group() {
 # member (IP or CIDR) per line; pass /dev/null to clear a group.
 unifi_replace_firewall_group() {
   local site_json="$1" group_id="$2" name="$3" group_type="$4" members_file="$5"
-  local _host _api_key _site _verify_cert resp rc auth curl_rc
+  local resp rc curl_rc=0
   if ! _unifi_is_object_id "$group_id"; then
     echo "[ERROR] '$group_id' is not a valid UniFi group id (expected 24 hex characters); refusing to update '$name'" >&2
     return 1
   fi
-  _unifi_site_vars "$site_json"
-  _unifi_curl_opts "$_verify_cert"
-  auth=$(_unifi_auth_file "$_api_key") || return 1
   resp=$(jq -Rn --arg name "$name" --arg type "$group_type" \
            '{name: $name, group_type: $type, group_members: [inputs]}' "$members_file" \
-         | curl "${_UNIFI_CURL_OPTS[@]}" -K "$auth" \
-             -X PUT "$_host/proxy/network/api/s/$_site/rest/firewallgroup/$group_id" \
-             -H "Content-Type: application/json" -H "Accept: application/json" \
-             -d @-)
-  curl_rc=$?
-  rm -f "$auth"
-  _unifi_report_tls_failure "$curl_rc" "$_host" && : || return 1
+         | _unifi_site_request "$site_json" PUT "/rest/firewallgroup/$group_id" \
+             -H "Content-Type: application/json" -d @-) || curl_rc=$?
+  case "$curl_rc" in 60|90) return 1 ;; esac
   rc=$(jq -r '.meta.rc // "unknown"' <<<"$resp" 2>/dev/null)
   if [[ "$rc" != "ok" ]]; then
     echo "[ERROR] Update failed for '$name': ${resp:0:300}" >&2

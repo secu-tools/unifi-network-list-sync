@@ -47,8 +47,7 @@ EOF
     echo "$group_id|$name|$group_type|$count" >> "$CALLS_LOG"
   }
 
-  # fetch_category_content's in-run URL memo is a global associative
-  # array (see lib/list_sync.sh) - it must not leak between tests (or
+  # fetch_category_content's in-run URL memo is global state (see lib/list_sync.sh) - it must not leak between tests (or
   # between two calls simulating separate runs within the same test).
   _category_reset_url_memos
 }
@@ -525,7 +524,7 @@ test_fetch_category_content_second_run_skips_entirely_when_not_modified() {
   assert_file_not_exists "$out2"
   local received
   received=$(cat "$ARGS_FILE")
-  assert_contains "$received" "-z"
+  assert_contains "$received" "If-Modified-Since:"
   assert_contains "$received" "Tue, 07 Jul 2026 14:28:48 GMT"
 }
 
@@ -578,7 +577,7 @@ test_fetch_category_content_force_always_fetches_and_reports_changed() {
 
   # Same content again, but force=1: must still report "changed" and must
   # not send a conditional request (asserted by the stub - it would fail
-  # this call outright if it received -z/If-None-Match, since a real
+  # this call outright if it received a conditional header, since a real
   # source might not honor them the same way twice).
   _category_reset_url_memos
   ARGS_FILE="$TMP_DIR/args.log"; : > "$ARGS_FILE"
@@ -595,7 +594,7 @@ test_fetch_category_content_force_always_fetches_and_reports_changed() {
 
   assert_status 0 "$rc"
   assert_eq "198.51.100.1" "$(cat "$out2")"
-  assert_not_contains "$(cat "$ARGS_FILE")" "-z"
+  assert_not_contains "$(cat "$ARGS_FILE")" "If-"
 }
 
 test_fetch_category_content_shares_one_fetch_across_two_categories_same_url_changed() {
@@ -679,9 +678,9 @@ EOF
   _list_state_fetch() {
     echo "1" >> "$calls_file"
     local url="$1" out_tmp="$2" headers_file="$3"; shift 3
-    # aws_ipv4's conditional request (has -z) is genuinely unchanged;
-    # aws_ipv6's later unconditional fetch (no -z) must get real content.
-    if [[ "$*" == *-z* ]]; then
+    # aws_ipv4's conditional request is genuinely unchanged;
+    # aws_ipv6's later unconditional fetch must get real content.
+    if [[ "$*" == *If-* ]]; then
       echo "304"
     else
       curl "$url" -o "$out_tmp" -D "$headers_file" -sfL -w '%{http_code}'
@@ -705,6 +704,63 @@ EOF
   assert_status 0 "$rc3"
   assert_eq "198.51.100.0/24" "$(cat "$out_third")"
   assert_eq "2" "$(wc -l < "$calls_file" | tr -d '[:space:]')" "no third network call"
+}
+
+test_fetch_category_content_does_not_reuse_a_304_given_for_other_validators() {
+  # cat_b shares cat_a's url but last processed an older version of it. The
+  # 304 cat_a gets for the newer version says nothing about cat_b's.
+  local url="https://example.com/shared.txt"
+  list_state_set_entry "$STATE_FILE" cat_a "$url" cat "" "" '"v2"' "1 1"
+  list_state_set_entry "$STATE_FILE" cat_b "$url" cat "" "" '"v1"' "2 2"
+  _list_state_fetch() {
+    local out_tmp="$2"; shift 4
+    if [[ "$*" == *'"v2"'* ]]; then echo "304"; return 0; fi
+    echo "198.51.100.1" > "$out_tmp"
+    echo "200"
+  }
+  local rc1=0 rc2=0
+  fetch_category_content cat_a "$url" cat "" "$STATE_FILE" 0 "$TMP_DIR/a.list" "$RAW_DIR" || rc1=$?
+  fetch_category_content cat_b "$url" cat "" "$STATE_FILE" 0 "$TMP_DIR/b.list" "$RAW_DIR" || rc2=$?
+  assert_status 2 "$rc1"
+  assert_status 0 "$rc2" "cat_b must fetch the content it has not seen"
+  assert_eq "198.51.100.1" "$(cat "$TMP_DIR/b.list")"
+}
+
+test_extraction_accepts_a_pipeline_that_stops_reading_early() {
+  # "head" closes the pipe once it has enough; the SIGPIPE this gives the
+  # command before it must not count as a failure (pipefail).
+  awk 'BEGIN { for (i = 0; i < 200000; i++) print "198.51.100.7" }' > "$TMP_DIR/big.txt"
+  local rc=0
+  _extract_and_normalize u "$TMP_DIR/big.txt" "cat | head -n 5" "" "$TMP_DIR/out.txt" || rc=$?
+  assert_status 0 "$rc"
+  assert_eq "198.51.100.7" "$(cat "$TMP_DIR/out.txt")"
+}
+
+test_extraction_still_fails_when_a_preprocess_command_fails() {
+  echo "198.51.100.7" > "$TMP_DIR/in.txt"
+  local rc=0
+  _extract_and_normalize u "$TMP_DIR/in.txt" "grep nothing-matches" "" "$TMP_DIR/out.txt" 2>/dev/null || rc=$?
+  assert_status 1 "$rc"
+}
+
+test_extraction_survives_bytes_that_are_not_valid_utf8() {
+  # macOS's awk/cut/tr abort on these in a UTF-8 locale.
+  printf '# caf\351\n198.51.100.7 x\n' > "$TMP_DIR/latin1.txt"
+  local rc=0
+  LC_ALL=en_US.UTF-8 _extract_and_normalize u "$TMP_DIR/latin1.txt" "cut -d' ' -f1" "" "$TMP_DIR/out.txt" || rc=$?
+  assert_status 0 "$rc"
+  assert_eq "198.51.100.7" "$(cat "$TMP_DIR/out.txt")"
+}
+
+test_sync_list_category_keeps_a_unifi_site_that_is_not_in_the_file() {
+  # resolve_site may be unable to save unifi_site; the value it resolved
+  # must still reach the API calls.
+  unifi_replace_firewall_group() { jq -r '.unifi_site' <<<"$1" >> "$CALLS_LOG"; }
+  local site
+  site=$(_site_json | jq -c '. + {unifi_site: "resolved"}')
+  echo "198.51.100.1" > "$TMP_DIR/processed.list"
+  sync_list_category "$site" testcat "Test Cat-%d" address-group 1 "$TMP_DIR/processed.list" >/dev/null
+  assert_eq "resolved" "$(cat "$CALLS_LOG")"
 }
 
 test_fetch_category_content_config_edit_forces_a_real_fetch_despite_stored_state() {
@@ -733,7 +789,7 @@ test_fetch_category_content_config_edit_forces_a_real_fetch_despite_stored_state
 
   assert_status 0 "$rc"
   assert_eq "203.0.113.0/24" "$(cat "$out2")"
-  assert_not_contains "$(cat "$ARGS_FILE")" "-z"
+  assert_not_contains "$(cat "$ARGS_FILE")" "If-"
 }
 
 test_fetch_category_content_fails_cleanly_on_network_error_with_no_prior_state() {

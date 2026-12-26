@@ -62,7 +62,7 @@ fi
 # find rather than a nullglob glob: bash's shopt does not exist in zsh,
 # and a while-read loop needs no special empty-match handling in either
 # shell (an empty "${arr[@]}" expansion is also an unbound-variable error
-# under set -u on bash 4.3, this project's minimum).
+# under set -u before bash 4.4).
 found_site_file=0
 while IFS= read -r f; do
   [[ -z "$f" ]] && continue

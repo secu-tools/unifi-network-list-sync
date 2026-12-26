@@ -210,3 +210,39 @@ test_list_state_fetch_enforces_a_tls_1_2_minimum() {
   unset -f curl
   assert_contains "$(cat "$recorded")" $'\n--tlsv1.2\n'
 }
+
+# _fetch_with_failing_curl <curl_rc> <http_code>: runs _list_state_fetch
+# against a curl that always fails that way, without really sleeping.
+# Prints "<return status> <number of curl calls>".
+_fetch_with_failing_curl() {
+  local curl_rc="$1" code="$2" calls="$STATE_DIR/calls" rc=0
+  : > "$calls"
+  curl() { echo x >> "$calls"; printf '%s' "$code"; return "$curl_rc"; }
+  sleep() { :; }
+  _list_state_fetch "https://example.com/list.txt" "$STATE_DIR/out" "$STATE_DIR/headers" "true" >/dev/null || rc=$?
+  unset -f curl sleep
+  echo "$rc $(wc -l < "$calls" | tr -d '[:space:]')"
+}
+
+test_list_state_fetch_reports_a_truncated_download_as_failed() {
+  assert_eq "18 1" "$(_fetch_with_failing_curl 18 200)"
+}
+
+test_list_state_fetch_does_not_retry_a_permanent_http_error() {
+  assert_eq "22 1" "$(_fetch_with_failing_curl 22 404)"
+  assert_eq "22 1" "$(_fetch_with_failing_curl 22 429)"
+}
+
+test_list_state_fetch_retries_transient_errors_then_gives_up() {
+  assert_eq "22 6" "$(_fetch_with_failing_curl 22 503)"
+  assert_eq "28 6" "$(_fetch_with_failing_curl 28 000)"
+}
+
+test_list_state_fetch_does_not_use_curls_own_retry() {
+  # curl 8.14.1 exits 0 on failure when --retry is given.
+  local recorded="$STATE_DIR/curl_args.txt"
+  curl() { printf '%s\n' "$@" > "$recorded"; return 1; }
+  _list_state_fetch "https://example.com/list.txt" "$STATE_DIR/out" "$STATE_DIR/headers" "true" >/dev/null 2>&1 || true
+  unset -f curl
+  assert_not_contains "$(cat "$recorded")" "--retry"
+}
