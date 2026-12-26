@@ -727,13 +727,29 @@ test_fetch_category_content_does_not_reuse_a_304_given_for_other_validators() {
 }
 
 test_extraction_accepts_a_pipeline_that_stops_reading_early() {
-  # "head" closes the pipe once it has enough; the SIGPIPE this gives the
-  # command before it must not count as a failure (pipefail).
+  # "head" and "grep -m" need only part of their input; that must not make
+  # the command before them count as failed (pipefail).
   awk 'BEGIN { for (i = 0; i < 200000; i++) print "198.51.100.7" }' > "$TMP_DIR/big.txt"
+  local rc pipeline
+  for pipeline in "cat | head -n 5" "cat | grep -m 5 198"; do
+    rc=0
+    _extract_and_normalize u "$TMP_DIR/big.txt" "$pipeline" "" "$TMP_DIR/out.txt" || rc=$?
+    assert_status 0 "$rc" "$pipeline"
+    assert_eq "198.51.100.7" "$(cat "$TMP_DIR/out.txt")"
+    # Again with SIGPIPE ignored, as under systemd and on CI runners.
+    rc=0
+    ( trap '' PIPE
+      _extract_and_normalize u "$TMP_DIR/big.txt" "$pipeline" "" "$TMP_DIR/out.txt" ) || rc=$?
+    assert_status 0 "$rc" "$pipeline, SIGPIPE ignored"
+    assert_eq "198.51.100.7" "$(cat "$TMP_DIR/out.txt")"
+  done
+}
+
+test_extraction_fails_when_a_command_before_head_fails() {
+  echo "198.51.100.7" > "$TMP_DIR/in.txt"
   local rc=0
-  _extract_and_normalize u "$TMP_DIR/big.txt" "cat | head -n 5" "" "$TMP_DIR/out.txt" || rc=$?
-  assert_status 0 "$rc"
-  assert_eq "198.51.100.7" "$(cat "$TMP_DIR/out.txt")"
+  _extract_and_normalize u "$TMP_DIR/in.txt" "grep nothing-matches | head -n 5" "" "$TMP_DIR/out.txt" 2>/dev/null || rc=$?
+  assert_status 1 "$rc"
 }
 
 test_extraction_still_fails_when_a_preprocess_command_fails() {

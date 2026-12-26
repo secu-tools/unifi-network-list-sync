@@ -81,6 +81,19 @@ _validate_extraction_spec() {
   return 0
 }
 
+# _run_preprocess <pipeline>
+# Runs an already validated preprocess pipeline on stdin. "head" and
+# "grep -m" can stop before the end of their input, which must not make the
+# command feeding them fail. Its exit status cannot tell the two apart:
+# where SIGPIPE is ignored (systemd services, CI runners) it is an ordinary
+# write error. So these two read the rest of their input. The body is a
+# subshell to keep the overrides local to it.
+_run_preprocess() (
+  head() { local rc=0; command head "$@" || rc=$?; cat >/dev/null; return "$rc"; }
+  grep() { local rc=0; command grep "$@" || rc=$?; cat >/dev/null; return "$rc"; }
+  eval "$1"
+)
+
 # _extract_and_normalize <url> <raw_file> <preprocess> <json_path> <out>
 # Pulls addresses out of raw_file - via json_path (see _json_path_jq_filter)
 # for JSON feeds, or preprocess (a shell pipeline string, e.g.
@@ -107,8 +120,7 @@ _extract_and_normalize() {
       echo "[WARN] json_path '$json_path' could not extract anything from: $url" >&2
       return 1
     fi
-  # 141 is SIGPIPE: a later "head" has read all it needs, not a failure.
-  elif ! { eval "$preprocess" || [[ $? -eq 141 ]]; } < "$raw" | ip_sort | cidr_aggregate > "$out"; then
+  elif ! _run_preprocess "$preprocess" < "$raw" | ip_sort | cidr_aggregate > "$out"; then
     echo "[WARN] Preprocess pipeline failed for: $url" >&2
     return 1
   fi
